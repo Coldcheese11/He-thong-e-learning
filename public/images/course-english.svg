@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" fill="none">
+  <defs>
+    <linearGradient id="bgEng" x1="0" y1="0" x2="800" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#255456"/>
+      <stop offset="48%" stop-color="#367588"/>
+      <stop offset="100%" stop-color="#008B8B"/>
+    </linearGradient>
+    <radialGradient id="engGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#40E0D0" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#40E0D0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="450" fill="url(#bgEng)"/>
+  <circle cx="260" cy="230" r="200" fill="url(#engGlow)"/>
+  <circle cx="570" cy="200" r="170" fill="url(#engGlow)"/>
+  <!-- Globe wireframe -->
+  <g stroke="#AFEEEE" stroke-width="3.5" stroke-opacity="0.75">
+    <circle cx="260" cy="225" r="115" fill="#48D1CC" fill-opacity="0.14"/>
+    <ellipse cx="260" cy="225" rx="58" ry="115"/>
+    <ellipse cx="260" cy="225" rx="115" ry="42"/>
+    <line x1="145" y1="225" x2="375" y2="225"/>
+    <line x1="260" y1="110" x2="260" y2="340"/>
+  </g>
+  <!-- Glass speech bubbles -->
+  <rect x="430" y="110" width="230" height="105" rx="26" fill="#FFFFFF" fill-opacity="0.16" stroke="#7FFFD4" stroke-width="4"/>
+  <path d="M475 215 L455 245 L510 215" fill="#FFFFFF" fill-opacity="0.16" stroke="#7FFFD4" stroke-width="4" stroke-linejoin="round"/>
+  <rect x="468" y="145" width="140" height="12" rx="6" fill="#7FFFD4" fill-opacity="0.85"/>
+  <rect x="468" y="172" width="95" height="12" rx="6" fill="#AFEEEE" fill-opacity="0.7"/>
+  <!-- Second speech bubble + open book -->
+  <rect x="470" y="255" width="210" height="90" rx="22" fill="#40E0D0" fill-opacity="0.22" stroke="#AFEEEE" stroke-width="3.5"/>
+  <rect x="505" y="285" width="135" height="10" rx="5" fill="#FFFFFF" fill-opacity="0.85"/>
+  <rect x="505" y="308" width="90" height="10" rx="5" fill="#AFEEEE" fill-opacity="0.75"/>
+  <!-- Floating accents -->
+  <circle cx="120" cy="110" r="14" fill="#7FFFD4" fill-opacity="0.4"/>
+  <circle cx="715" cy="120" r="18" fill="#40E0D0" fill-opacity="0.35"/>
+  <circle cx="400" cy="365" r="10" fill="#AFEEEE" fill-opacity="0.6"/>
+</svg>

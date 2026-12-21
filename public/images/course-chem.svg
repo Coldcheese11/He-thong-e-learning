@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" fill="none">
+  <defs>
+    <linearGradient id="bgChem" x1="0" y1="0" x2="800" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#255456"/>
+      <stop offset="50%" stop-color="#006D5B"/>
+      <stop offset="100%" stop-color="#20B2AA"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7FFFD4" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#7FFFD4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="liquid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#40E0D0" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#008B8B" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="450" fill="url(#bgChem)"/>
+  <circle cx="230" cy="220" r="190" fill="url(#glow1)"/>
+  <circle cx="590" cy="210" r="170" fill="url(#glow1)"/>
+  <!-- Hexagon molecule bonds -->
+  <g stroke="#AFEEEE" stroke-width="4" stroke-opacity="0.7">
+    <polygon points="540,120 600,155 600,225 540,260 480,225 480,155" fill="#48D1CC" fill-opacity="0.16"/>
+    <polygon points="600,225 660,260 660,330 600,365 540,330 540,260" fill="#7FFFD4" fill-opacity="0.12"/>
+    <line x1="480" y1="155" x2="430" y2="125"/>
+    <line x1="600" y1="155" x2="660" y2="120"/>
+  </g>
+  <g fill="#7FFFD4">
+    <circle cx="540" cy="120" r="10"/><circle cx="600" cy="155" r="10"/><circle cx="600" cy="225" r="11"/>
+    <circle cx="540" cy="260" r="10"/><circle cx="480" cy="225" r="10"/><circle cx="480" cy="155" r="10"/>
+    <circle cx="660" cy="260" r="9"/><circle cx="660" cy="330" r="9"/><circle cx="600" cy="365" r="9"/>
+    <circle cx="540" cy="330" r="9"/><circle cx="430" cy="125" r="8"/><circle cx="660" cy="120" r="8"/>
+  </g>
+  <!-- Erlenmeyer flask -->
+  <path d="M210 115 H270 V175 L345 320 C354 338 341 360 320 360 H160 C139 360 126 338 135 320 L210 175 Z" fill="#FFFFFF" fill-opacity="0.14" stroke="#AFEEEE" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M180 245 H300 L338 320 C344 332 335 348 320 348 H160 C145 348 136 332 142 320 Z" fill="url(#liquid)"/>
+  <rect x="198" y="102" width="84" height="16" rx="8" fill="#AFEEEE" fill-opacity="0.8"/>
+  <!-- Bubbles -->
+  <circle cx="220" cy="305" r="10" fill="#7FFFD4" fill-opacity="0.85"/>
+  <circle cx="265" cy="285" r="7" fill="#AFEEEE" fill-opacity="0.9"/>
+  <circle cx="242" cy="205" r="9" fill="#7FFFD4" fill-opacity="0.65"/>
+  <circle cx="255" cy="160" r="6" fill="#FFFFFF" fill-opacity="0.7"/>
+  <circle cx="225" cy="80" r="11" fill="#40E0D0" fill-opacity="0.5"/>
+</svg>

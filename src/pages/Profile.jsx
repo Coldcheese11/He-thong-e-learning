@@ -1,10 +1,13 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import { User, Key, Save, ShieldCheck, Mail, Phone } from 'lucide-react';
+import { User, Key, Save, ShieldCheck, Phone, Mail, ArrowLeft, LogIn, LogOut } from 'lucide-react';
 
 export default function Profile() {
+  const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [fullName, setFullName] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -12,16 +15,45 @@ export default function Profile() {
   useEffect(() => {
     const fetchUser = async () => {
       const userId = localStorage.getItem('user_id');
-      if (!userId) return;
+      const fallbackUser = {
+        id: 'local_preview',
+        full_name: localStorage.getItem('user_name') || 'Khách (Chưa đăng nhập)',
+        email: localStorage.getItem('user_email') || '',
+        phone_number: '',
+        role: localStorage.getItem('user_role') || 'student',
+        isLocalPreview: true,
+      };
 
-      const { data, error } = await supabase.from('users').select('*').eq('id', userId).single();
-      if (data) {
+      if (!userId) {
+        setUser(fallbackUser);
+        setFullName(fallbackUser.full_name);
+        setPhoneNumber('');
+        return;
+      }
+
+      try {
+        const { data, error } = await supabase.from('users').select('*').eq('id', userId).single();
+        if (error || !data) throw error || new Error('Không tìm thấy tài khoản');
         setUser(data);
         setFullName(data.full_name || '');
+        setPhoneNumber(data.phone_number || '');
+      } catch {
+        setUser(fallbackUser);
+        setFullName(fallbackUser.full_name);
+        setPhoneNumber('');
       }
     };
     fetchUser();
   }, []);
+
+  const handleLogout = () => {
+    localStorage.removeItem('user_id');
+    localStorage.removeItem('user_name');
+    localStorage.removeItem('user_email');
+    localStorage.removeItem('user_role');
+    window.dispatchEvent(new Event('onl-auth-updated'));
+    navigate('/auth');
+  };
 
   const handleUpdate = async (e) => {
     e.preventDefault();
@@ -29,18 +61,30 @@ export default function Profile() {
     setMessage('');
 
     try {
-      const updateData = { full_name: fullName };
+      if (user?.isLocalPreview) {
+        localStorage.setItem('user_name', fullName);
+        window.dispatchEvent(new Event('onl-auth-updated'));
+        setUser({ ...user, full_name: fullName });
+        setMessage('✅ Đã lưu tên hiển thị tạm thời. Hãy đăng nhập/đăng ký để đồng bộ lên đám mây!');
+        setPassword('');
+        return;
+      }
+
+      const updateData = {
+        full_name: fullName.trim(),
+        phone_number: phoneNumber.trim() || null,
+      };
       if (password.trim() !== '') {
-        updateData.password_hash = password; // Cập nhật mật khẩu nếu có nhập
+        updateData.password_hash = password;
       }
 
       const { error } = await supabase.from('users').update(updateData).eq('id', user.id);
-      
       if (error) throw error;
-      
-      localStorage.setItem('user_name', fullName); // Cập nhật lại tên trên LocalStorage
+
+      localStorage.setItem('user_name', fullName.trim());
+      window.dispatchEvent(new Event('onl-auth-updated'));
       setMessage('✅ Cập nhật thông tin thành công!');
-      setPassword(''); // Xóa ô mật khẩu sau khi lưu
+      setPassword('');
     } catch (error) {
       setMessage('❌ Lỗi: ' + error.message);
     } finally {
@@ -48,78 +92,154 @@ export default function Profile() {
     }
   };
 
-  if (!user) return <div className="p-10 text-center">Đang tải thông tin...</div>;
+  if (!user) return <div className="p-10 text-center text-[#008B8B] font-bold">Đang tải thông tin...</div>;
 
   return (
-    <div className="max-w-4xl mx-auto p-6 md:p-10">
-      
+    <div className="max-w-4xl mx-auto p-6 md:p-10 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          onClick={() => navigate('/')}
+          className="inline-flex items-center gap-2 text-sm font-bold text-[#367588] hover:text-[#008B8B] bg-white px-4 py-2 rounded-xl border border-[#AFEEEE] shadow-sm transition-colors"
+        >
+          <ArrowLeft size={16} /> Về Trang Chủ
+        </button>
+
+        {user.isLocalPreview ? (
+          <Link
+            to="/auth"
+            className="inline-flex items-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white px-4 py-2 rounded-xl text-sm font-bold shadow-sm transition-colors"
+          >
+            <LogIn size={16} /> Đăng nhập / Đăng ký tài khoản chính thức
+          </Link>
+        ) : (
+          <button
+            onClick={handleLogout}
+            className="inline-flex items-center gap-2 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 px-4 py-2 rounded-xl text-sm font-bold transition-colors"
+          >
+            <LogOut size={16} /> Đăng xuất
+          </button>
+        )}
+      </div>
+
       {/* Banner Cá Nhân */}
-      <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-3xl p-10 text-white shadow-xl relative overflow-hidden mb-10">
+      <div className="bg-gradient-to-r from-[#255456] via-[#008B8B] to-[#20B2AA] rounded-3xl p-8 md:p-10 text-white shadow-xl relative overflow-hidden">
         <div className="absolute top-0 right-0 opacity-10 transform scale-150 translate-x-10 -translate-y-10">
           <ShieldCheck size={250} />
         </div>
         <div className="relative z-10 flex items-center gap-6">
-          <div className="h-24 w-24 bg-white text-blue-600 rounded-full flex items-center justify-center font-black text-4xl shadow-lg border-4 border-blue-300">
-            {fullName.charAt(0).toUpperCase()}
+          <div className="h-20 w-20 md:h-24 md:w-24 bg-white text-[#007575] rounded-full flex items-center justify-center font-black text-3xl md:text-4xl shadow-lg border-4 border-[#AFEEEE] shrink-0">
+            {(fullName || 'U').charAt(0).toUpperCase()}
           </div>
-          <div>
-            <h1 className="text-3xl font-black">{fullName}</h1>
-            <p className="text-blue-100 mt-1 flex items-center gap-2">
-              <span className="uppercase tracking-wider font-bold text-xs bg-blue-800 px-3 py-1 rounded-full">
-                Vai trò: {user.role === 'super_admin' ? 'Quản Trị Viên' : user.role === 'teacher' ? 'Giáo Viên' : 'Học Sinh'}
+          <div className="min-w-0">
+            <h1 className="text-2xl md:text-3xl font-black truncate">{fullName}</h1>
+            <p className="text-[#AFEEEE] mt-1.5 flex items-center flex-wrap gap-2">
+              <span className="uppercase tracking-wider font-bold text-xs bg-[#255456] px-3 py-1 rounded-full">
+                Vai trò:{' '}
+                {user.role === 'super_admin'
+                  ? 'Quản Trị Viên'
+                  : user.role === 'teacher'
+                  ? 'Giáo Viên'
+                  : 'Học Sinh'}
               </span>
+              {user.email && <span className="text-xs font-medium">{user.email}</span>}
             </p>
           </div>
         </div>
       </div>
 
       {/* Form Cập Nhật */}
-      <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-8 md:p-10">
-        <h2 className="text-2xl font-bold text-gray-800 mb-8 flex items-center gap-2 border-b pb-4">
-          <User className="text-blue-600" /> Cài đặt tài khoản
+      <div className="bg-white rounded-3xl shadow-sm border border-[#AFEEEE]/60 p-7 md:p-10">
+        <h2 className="text-2xl font-bold text-[#255456] mb-6 flex items-center gap-2 border-b border-[#AFEEEE]/50 pb-4">
+          <User className="text-[#008B8B]" /> Cài đặt tài khoản
         </h2>
 
-        <form onSubmit={handleUpdate} className="space-y-6 max-w-2xl">
-          
-          {/* Số điện thoại (Không cho sửa để tránh lỗi Đăng nhập) */}
+        <form onSubmit={handleUpdate} className="space-y-5 max-w-2xl">
+          {/* Email đăng nhập */}
           <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Số điện thoại đăng nhập (Không thể đổi)</label>
+            <label className="block text-sm font-bold text-[#255456] mb-1.5">Email đăng nhập</label>
             <div className="relative">
-              <Phone className="absolute left-4 top-3.5 text-gray-400" size={20} />
-              <input type="text" disabled value={user.phone_number} className="w-full pl-12 pr-4 py-3 bg-gray-100 border border-gray-200 rounded-xl text-gray-500 font-mono cursor-not-allowed" />
+              <Mail className="absolute left-4 top-3.5 text-[#5F9EA0]" size={18} />
+              <input
+                type="text"
+                disabled
+                value={user.email || 'Chưa đăng ký tài khoản'}
+                className="w-full pl-11 pr-4 py-3 bg-[#F4FAFA] border border-[#5F9EA0]/30 rounded-xl text-gray-500 font-mono text-sm cursor-not-allowed"
+              />
             </div>
           </div>
 
           {/* Tên hiển thị */}
           <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2">Tên hiển thị công khai</label>
+            <label className="block text-sm font-bold text-[#255456] mb-1.5">Tên hiển thị công khai</label>
             <div className="relative">
-              <User className="absolute left-4 top-3.5 text-blue-500" size={20} />
-              <input type="text" required value={fullName} onChange={e => setFullName(e.target.value)} className="w-full pl-12 pr-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all" placeholder="Nhập họ và tên..." />
+              <User className="absolute left-4 top-3.5 text-[#008B8B]" size={18} />
+              <input
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full pl-11 pr-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none transition-all text-sm"
+                placeholder="Nhập họ và tên..."
+              />
+            </div>
+          </div>
+
+          {/* Số điện thoại */}
+          <div>
+            <label className="block text-sm font-bold text-[#255456] mb-1.5">Số điện thoại liên hệ</label>
+            <div className="relative">
+              <Phone className="absolute left-4 top-3.5 text-[#5F9EA0]" size={18} />
+              <input
+                type="tel"
+                disabled={user.isLocalPreview}
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="Nhập số điện thoại..."
+                className="w-full pl-11 pr-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none transition-all text-sm disabled:bg-[#F4FAFA]"
+              />
             </div>
           </div>
 
           {/* Đổi mật khẩu */}
-          <div className="pt-6 border-t border-gray-100 mt-6">
-            <label className="block text-sm font-bold text-gray-700 mb-2">Đổi mật khẩu mới (Bỏ trống nếu không đổi)</label>
-            <div className="relative">
-              <Key className="absolute left-4 top-3.5 text-gray-400" size={20} />
-              <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full pl-12 pr-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all" placeholder="Nhập mật khẩu mới..." />
+          {!user.isLocalPreview && (
+            <div className="pt-4 border-t border-gray-100">
+              <label className="block text-sm font-bold text-[#255456] mb-1.5">
+                Đổi mật khẩu mới (Bỏ trống nếu không đổi)
+              </label>
+              <div className="relative">
+                <Key className="absolute left-4 top-3.5 text-[#5F9EA0]" size={18} />
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-11 pr-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none transition-all text-sm"
+                  placeholder="Nhập mật khẩu mới..."
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {message && (
-            <div className={`p-4 rounded-xl font-medium ${message.includes('✅') ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
+            <div
+              className={`p-4 rounded-xl text-sm font-medium ${
+                message.includes('✅')
+                  ? 'bg-[#7FFFD4]/25 text-[#006D5B] border border-[#20B2AA]/40'
+                  : 'bg-red-50 text-red-700 border border-red-200'
+              }`}
+            >
               {message}
             </div>
           )}
 
-          <div className="pt-4">
-            <button type="submit" disabled={loading} className="bg-blue-600 text-white px-8 py-4 rounded-xl font-bold text-lg hover:bg-blue-700 transition-all flex items-center justify-center gap-2 shadow-md">
-              <Save size={20} /> {loading ? 'Đang lưu...' : 'Lưu Thay Đổi'}
+          <div className="pt-2">
+            <button
+              type="submit"
+              disabled={loading}
+              className="bg-[#008B8B] text-white px-7 py-3.5 rounded-xl font-bold text-base hover:bg-[#006D5B] transition-all flex items-center justify-center gap-2 shadow-md shadow-[#48D1CC]/25"
+            >
+              <Save size={18} /> {loading ? 'Đang lưu...' : 'Lưu Thay Đổi'}
             </button>
           </div>
-
         </form>
       </div>
     </div>

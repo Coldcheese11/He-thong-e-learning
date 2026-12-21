@@ -1,4 +1,67 @@
 @import "tailwindcss";
+
+@theme {
+  --color-dark-cyan: #008B8B;
+  --color-light-sea-green: #20B2AA;
+  --color-cadet-blue: #5F9EA0;
+  --color-medium-turquoise: #48D1CC;
+  --color-dark-turquoise: #00CED1;
+  --color-turquoise: #40E0D0;
+  --color-pale-turquoise: #AFEEEE;
+  --color-aquamarine: #7FFFD4;
+  --color-teal: #008080;
+  --color-teal-blue: #367588;
+  --color-teal-green: #006D5B;
+  --color-dark-cyan-deep: #007575;
+  --color-deep-sea-green: #255456;
+  --color-aqua: #00FFFF;
+  --color-light-blue: #ADD8E6;
+}
+
+:root {
+  --brand-primary: #008B8B;
+  --brand-primary-hover: #007575;
+  --brand-deep: #255456;
+  --brand-green: #006D5B;
+  --brand-teal: #008080;
+  --brand-sea: #20B2AA;
+  --brand-blue: #367588;
+  --brand-cadet: #5F9EA0;
+  --brand-medium: #48D1CC;
+  --brand-bright: #00CED1;
+  --brand-turquoise: #40E0D0;
+  --brand-pale: #AFEEEE;
+  --brand-aquamarine: #7FFFD4;
+  --brand-aqua: #00FFFF;
+  --brand-light-blue: #ADD8E6;
+  --surface-canvas: #F4FAFA;
+}
+
+/* Custom scrollbar đồng bộ tông Teal/Cyan */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: #edf7f7;
+  border-radius: 9999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #5F9EA0;
+  border-radius: 9999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #008B8B;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* =========================================================================
    FIX LỖI HIỂN THỊ KHOẢNG TRẮNG TOÁN HỌC TRÊN SAFARI (IOS) - BẢN TỐI ƯU
    ========================================================================= */
@@ -25,4 +88,76 @@
 /* Ẩn mã nguồn của máy đọc màn hình (Sửa lỗi chữ đè nhau) */
 .latex-container-safari .katex-mathml {
   display: none !important;
+}
+
+/* =========================================================================
+   HIỆU ỨNG KÍNH MỜ PHONG CÁCH IPHONE (iOS LIQUID GLASS) & NỀN MESH HIỆN ĐẠI
+   ========================================================================= */
+
+.admin-ambient-bg {
+  background-color: #eef8f8;
+  background-image:
+    radial-gradient(at 8% 10%, rgba(127, 255, 212, 0.34) 0px, transparent 42%),
+    radial-gradient(at 92% 8%, rgba(72, 209, 204, 0.28) 0px, transparent 44%),
+    radial-gradient(at 78% 88%, rgba(173, 216, 230, 0.36) 0px, transparent 48%),
+    radial-gradient(at 18% 86%, rgba(175, 238, 238, 0.42) 0px, transparent 46%),
+    radial-gradient(rgba(0, 139, 139, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 24px 24px;
+}
+
+.ios-glass-panel {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow:
+    0 12px 34px -8px rgba(0, 117, 117, 0.11),
+    0 2px 8px rgba(37, 84, 86, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.ios-glass-sidebar {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-right: 1px solid rgba(175, 238, 238, 0.75);
+  box-shadow:
+    4px 0 28px rgba(0, 117, 117, 0.06),
+    inset -1px 0 0 rgba(255, 255, 255, 0.85);
+}
+
+.ios-glass-btn {
+  background: rgba(255, 255, 255, 0.65);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 6px 18px rgba(0, 139, 139, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ios-glass-btn:hover {
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 10px 24px rgba(0, 139, 139, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  transform: translateY(-1px);
+}
+
+.ios-glass-btn-dark {
+  background: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    0 8px 24px rgba(0, 40, 40, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ios-glass-btn-dark:hover {
+  background: rgba(255, 255, 255, 0.28);
+  border-color: rgba(127, 255, 212, 0.75);
+  transform: translateY(-1px);
 }

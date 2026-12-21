@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" fill="none">
+  <defs>
+    <linearGradient id="bgDgnl" x1="0" y1="0" x2="800" y2="450" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#255456"/>
+      <stop offset="50%" stop-color="#007575"/>
+      <stop offset="100%" stop-color="#00CED1"/>
+    </linearGradient>
+    <radialGradient id="dGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7FFFD4" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#7FFFD4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="450" fill="url(#bgDgnl)"/>
+  <circle cx="400" cy="225" r="240" fill="url(#dGlow)"/>
+  <!-- Target / Compass / Trophy geometry -->
+  <circle cx="280" cy="225" r="105" stroke="#AFEEEE" stroke-width="5" stroke-opacity="0.4" fill="#FFFFFF" fill-opacity="0.08"/>
+  <circle cx="280" cy="225" r="68" stroke="#7FFFD4" stroke-width="5" stroke-opacity="0.65"/>
+  <circle cx="280" cy="225" r="30" fill="#7FFFD4"/>
+  <!-- Rising bar chart / growth card -->
+  <rect x="430" y="110" width="260" height="230" rx="28" fill="#FFFFFF" fill-opacity="0.14" stroke="#AFEEEE" stroke-width="4"/>
+  <rect x="470" y="245" width="34" height="65" rx="10" fill="#AFEEEE" fill-opacity="0.7"/>
+  <rect x="522" y="205" width="34" height="105" rx="10" fill="#48D1CC" fill-opacity="0.85"/>
+  <rect x="574" y="165" width="34" height="145" rx="10" fill="#7FFFD4" fill-opacity="0.95"/>
+  <rect x="626" y="135" width="34" height="175" rx="10" fill="#FFFFFF" fill-opacity="0.95"/>
+  <path d="M478 220 L535 180 L588 145 L642 115" stroke="#7FFFD4" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

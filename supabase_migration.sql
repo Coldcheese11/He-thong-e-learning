@@ -1,0 +1,198 @@
+-- =========================================================================
+-- ONL-LEARNING — SUPABASE MIGRATION SQL (CHẠY 1 LẦN TRONG SUPABASE SQL EDITOR)
+-- An toàn khi chạy lặp lại (sử dụng IF NOT EXISTS)
+-- =========================================================================
+
+-- 1. Bổ sung cột thời gian mở/đóng bài thi & giáo viên tạo đề cho bảng exams
+ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS start_time timestamptz;
+ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS end_time timestamptz;
+ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS teacher_id text;
+
+-- 2. Bổ sung cột hạn nộp bài tập lớp cho exam_assignments (nếu chưa có)
+ALTER TABLE public.exam_assignments ADD COLUMN IF NOT EXISTS deadline timestamptz;
+
+-- 3. Bổ sung cột mật khẩu & thông tin hồ sơ cho bảng users (nếu chưa có)
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS password_hash text;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS avatar_url text;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS bio text;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS specialty text;
+
+-- 4. Bổ sung cột lời giải chi tiết cho bảng question_bank (nếu chưa có)
+ALTER TABLE public.question_bank ADD COLUMN IF NOT EXISTS explanation text;
+
+-- 5. Bảng KHÓA HỌC (courses) — Giáo viên & SuperAdmin tạo/sửa/xóa, Học sinh xem trên nhiều máy
+CREATE TABLE IF NOT EXISTS public.courses (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title text NOT NULL,
+  subject text NOT NULL DEFAULT 'Toán Học',
+  grade text DEFAULT 'Khối 12',
+  teacher_id text,
+  teacher_name text,
+  teacher_avatar text,
+  cover_url text DEFAULT '/images/course-math.jpg',
+  price text DEFAULT 'Miễn phí',
+  is_free boolean DEFAULT true,
+  duration text DEFAULT '20 giờ',
+  lessons_count integer DEFAULT 0,
+  rating numeric DEFAULT 5.0,
+  rating_count integer DEFAULT 1,
+  students_count integer DEFAULT 0,
+  description text,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 6. Bảng BÀI GIẢNG (course_lessons) — Hỗ trợ video link, nhiều ảnh, nhiều link ngoài & nhiều file upload
+CREATE TABLE IF NOT EXISTS public.course_lessons (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  course_id text,
+  teacher_id text,
+  teacher_name text,
+  title text NOT NULL,
+  summary text,
+  content text,
+  duration text DEFAULT '45 phút',
+  level text DEFAULT 'Cơ bản',
+  video_url text,
+  image_urls jsonb DEFAULT '[]'::jsonb,
+  external_links jsonb DEFAULT '[]'::jsonb,
+  attachments jsonb DEFAULT '[]'::jsonb,
+  lesson_order integer DEFAULT 1,
+  views integer DEFAULT 0,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 7. Bảng ĐÁNH GIÁ & BÌNH LUẬN GIÁO VIÊN (teacher_reviews)
+CREATE TABLE IF NOT EXISTS public.teacher_reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  teacher_id text NOT NULL,
+  user_id text,
+  author_name text NOT NULL,
+  rating integer NOT NULL DEFAULT 5,
+  content text NOT NULL,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 8. Bảng BÀI VIẾT CỘNG ĐỒNG (community_posts)
+CREATE TABLE IF NOT EXISTS public.community_posts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id text,
+  author_name text NOT NULL,
+  author_role text DEFAULT 'student',
+  author_avatar text,
+  topic text DEFAULT 'Hỏi đáp bài tập',
+  content text,
+  attachments jsonb DEFAULT '[]'::jsonb,
+  likes integer DEFAULT 0,
+  shares integer DEFAULT 0,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 9. Bảng BÌNH LUẬN CỘNG ĐỒNG (community_comments)
+CREATE TABLE IF NOT EXISTS public.community_comments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  post_id uuid NOT NULL REFERENCES public.community_posts(id) ON DELETE CASCADE,
+  user_id text,
+  author_name text NOT NULL,
+  author_role text DEFAULT 'student',
+  content text NOT NULL,
+  created_at timestamptz DEFAULT now()
+);
+
+-- 10. Mở quyền truy cập cho giai đoạn triển khai client (bạn có thể siết RLS lại sau khi bật Supabase Auth JWT)
+ALTER TABLE public.courses DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.course_lessons DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.teacher_reviews DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.community_posts DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.community_comments DISABLE ROW LEVEL SECURITY;
+
+-- 11. Bảng THÔNG BÁO CÁ NHÂN (notifications) — Thông báo riêng cho từng tài khoản
+CREATE TABLE IF NOT EXISTS public.notifications (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  recipient_id text NOT NULL,
+  type text NOT NULL DEFAULT 'system',
+  title text NOT NULL,
+  message text NOT NULL,
+  link text DEFAULT '/',
+  actor_name text,
+  is_read boolean DEFAULT false,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_recipient_created
+  ON public.notifications (recipient_id, created_at DESC);
+
+ALTER TABLE public.notifications DISABLE ROW LEVEL SECURITY;
+
+-- 12. Bật Realtime cho bảng notifications (an toàn khi chạy lặp lại)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'notifications'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
+END $$;
+
+-- 13. Bảng THƯ MỤC LỚP HỌC (class_folders) — Giáo viên tạo thư mục riêng cho từng lớp
+CREATE TABLE IF NOT EXISTS public.class_folders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  class_id uuid NOT NULL REFERENCES public.classes(id) ON DELETE CASCADE,
+  teacher_id text,
+  name text NOT NULL,
+  description text,
+  folder_order integer DEFAULT 1,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_class_folders_class_id
+  ON public.class_folders (class_id, folder_order ASC, created_at ASC);
+
+-- 14. Gắn thư mục & đường link tài liệu cho bài đăng lớp và đề thi giao cho lớp
+ALTER TABLE public.class_posts ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES public.class_folders(id) ON DELETE SET NULL;
+ALTER TABLE public.class_posts ADD COLUMN IF NOT EXISTS external_links jsonb DEFAULT '[]'::jsonb;
+ALTER TABLE public.exam_assignments ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES public.class_folders(id) ON DELETE SET NULL;
+
+ALTER TABLE public.class_folders DISABLE ROW LEVEL SECURITY;
+
+-- 15. Bảng CẤU HÌNH GIAO DIỆN & FONT CHỮ TOÀN WEB (site_settings) — Chỉ SuperAdmin chỉnh sửa
+CREATE TABLE IF NOT EXISTS public.site_settings (
+  id text PRIMARY KEY,
+  config jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.site_settings DISABLE ROW LEVEL SECURITY;
+
+-- 16. Thư mục KHO ĐỀ THI (exam_folders) & bổ sung mô tả / quyền chỉnh sửa cho THƯ MỤC CÂU HỎI (question_folders)
+CREATE TABLE IF NOT EXISTS public.question_folders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  teacher_id text,
+  name text NOT NULL,
+  description text,
+  created_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.question_folders ADD COLUMN IF NOT EXISTS description text;
+ALTER TABLE public.question_folders DISABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.exam_folders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  teacher_id text,
+  name text NOT NULL,
+  description text,
+  folder_order integer DEFAULT 1,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_exam_folders_teacher_id
+  ON public.exam_folders (teacher_id, folder_order ASC, created_at ASC);
+
+ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES public.exam_folders(id) ON DELETE SET NULL;
+ALTER TABLE public.exam_folders DISABLE ROW LEVEL SECURITY;

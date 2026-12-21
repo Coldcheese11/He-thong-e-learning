@@ -1,151 +1,305 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { 
-  Home, BookOpen, Users, LogOut, Upload, 
-  FileText, Database, Menu, X, ChevronLeft, ChevronRight 
+import {
+  Home,
+  BookOpen,
+  Users,
+  LogOut,
+  Upload,
+  FileText,
+  Database,
+  Menu,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Video,
+  ShieldAlert,
+  LogIn,
+  ExternalLink,
 } from 'lucide-react';
+import BrandLogo from '../components/BrandLogo';
+import NotificationBell from '../components/NotificationBell';
+import OnlineStatusWidget from '../components/OnlineStatusWidget';
+import SiteFooter from '../components/SiteFooter';
+import { isSuperAdminSession } from '../data/platformStore';
+
+function hasTeacherAccess() {
+  const role = localStorage.getItem('user_role');
+  const userId = localStorage.getItem('user_id');
+  return Boolean((userId && (role === 'teacher' || role === 'super_admin')) || isSuperAdminSession());
+}
+
+const MENU_ITEMS = [
+  { path: '/admin', icon: Home, label: 'Dashboard', exact: true },
+  { path: '/admin/courses', icon: Video, label: 'Khóa Học & Bài Giảng' },
+  { path: '/admin/smart-upload', icon: Upload, label: 'Tải đề thi mới' },
+  { path: '/admin/scores', icon: BookOpen, label: 'Quản lý Điểm số' },
+  { path: '/admin/exams', icon: FileText, label: 'Danh sách Đề thi' },
+  { path: '/admin/library', icon: Database, label: 'Thư Viện Câu Hỏi' },
+  { path: '/admin/classes', icon: Users, label: 'Lớp & Học Viên' },
+];
 
 const AdminLayout = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // STATES
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isCollapsed, setIsCollapsed] = useState(false); // State thu gọn cho Desktop
+  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [allowed, setAllowed] = useState(() => hasTeacherAccess());
 
-  // HÀM KIỂM TRA ACTIVE
+  useEffect(() => {
+    const syncRole = () => setAllowed(hasTeacherAccess());
+    window.addEventListener('onl-auth-updated', syncRole);
+    window.addEventListener('storage', syncRole);
+    return () => {
+      window.removeEventListener('onl-auth-updated', syncRole);
+      window.removeEventListener('storage', syncRole);
+    };
+  }, []);
+
   const isActive = (path, exact = false) => {
     if (exact) return location.pathname === path;
     return location.pathname.startsWith(path);
   };
 
-  const handleLogout = () => {
-    if (window.confirm('Bạn có chắc chắn muốn đăng xuất khỏi hệ thống?')) {
-      localStorage.clear();
-      navigate('/');
-    }
-  };
+  const currentMenu =
+    MENU_ITEMS.find((item) => isActive(item.path, item.exact)) || MENU_ITEMS[0];
 
+  const handleGoHome = () => navigate('/');
   const closeMenu = () => setIsMobileMenuOpen(false);
 
-  // MẢNG QUẢN LÝ MENU (Giúp code gọn gàng, dễ thêm/sửa)
-  const menuItems = [
-    { path: '/admin', icon: Home, label: 'Dashboard', exact: true },
-    { path: '/admin/smart-upload', icon: Upload, label: 'Tải đề thi mới' },
-    { path: '/admin/scores', icon: BookOpen, label: 'Quản lý Điểm số' },
-    { path: '/admin/exams', icon: FileText, label: 'Danh sách Đề thi' },
-    { path: '/admin/library', icon: Database, label: 'Thư Viện Câu Hỏi' },
-    { path: '/admin/classes', icon: Users, label: 'Lớp & Học Viên' },
-  ];
+  const teacherName = localStorage.getItem('user_name') || 'Giáo viên';
+  const teacherRole = localStorage.getItem('user_role') === 'super_admin' ? 'SuperAdmin' : 'Giáo viên';
+
+  if (!allowed) {
+    const currentRole = localStorage.getItem('user_role');
+    const currentName = localStorage.getItem('user_name');
+    return (
+      <div className="min-h-screen admin-ambient-bg flex items-center justify-center p-6">
+        <div className="ios-glass-panel rounded-3xl p-8 md:p-10 max-w-md w-full text-center space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-[#AFEEEE]/60 text-[#008B8B] flex items-center justify-center mx-auto shadow-inner">
+            <ShieldAlert size={34} />
+          </div>
+          <h1 className="text-2xl font-black text-[#255456]">Khu Vực Dành Riêng Cho Giáo Viên</h1>
+          <p className="text-sm text-gray-600 leading-relaxed">
+            {currentRole === 'student'
+              ? `Bạn đang đăng nhập bằng tài khoản Học sinh (${currentName || 'Học viên'}). Vui lòng đăng nhập bằng tài khoản Giáo viên hoặc Quản trị viên để tạo đề thi, quản lý lớp và đăng bài giảng.`
+              : 'Vui lòng đăng nhập hoặc đăng ký tài khoản Giáo viên để truy cập Cổng Giáo Viên (tạo khóa học, bài giảng, đề thi và quản lý lớp học).'}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <Link
+              to="/auth"
+              className="flex-1 inline-flex items-center justify-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white px-5 py-3 rounded-xl font-bold shadow-md transition-colors"
+            >
+              <LogIn size={17} /> Đăng nhập Giáo Viên
+            </Link>
+            <Link
+              to="/"
+              className="flex-1 inline-flex items-center justify-center ios-glass-btn text-[#255456] px-5 py-3 rounded-xl font-bold"
+            >
+              Về Trang Chủ
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-screen bg-gray-50 overflow-hidden relative">
-      
+    <div className="flex h-screen admin-ambient-bg overflow-hidden relative">
       {/* ========================================== */}
-      {/* 1. THANH TOPBAR CHO MOBILE                 */}
+      {/* 1. THANH TOPBAR KÍNH MỜ CHO MOBILE         */}
       {/* ========================================== */}
-      <div className="md:hidden fixed top-0 left-0 w-full bg-white shadow-sm z-40 px-4 py-3 flex justify-between items-center border-b border-gray-100">
-        <h2 className="text-xl font-extrabold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
-          HT Trắc Nghiệm
-        </h2>
-        <button 
-          onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} 
-          className="p-2 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
-        >
-          {isMobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
-        </button>
+      <div className="md:hidden fixed top-0 left-0 w-full ios-glass-panel z-40 px-3.5 py-2.5 flex justify-between items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+            className="w-10 h-10 rounded-xl ios-glass-btn flex items-center justify-center text-[#007575] shrink-0"
+            title="Mở / đóng menu"
+          >
+            {isMobileMenuOpen ? <X size={21} /> : <Menu size={21} />}
+          </button>
+          <BrandLogo compact subtitle="Cổng Giáo Viên" />
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <OnlineStatusWidget variant="topbar" />
+          <NotificationBell showToastPopup={false} />
+        </div>
       </div>
 
       {/* MÀN ĐEN MỜ (OVERLAY) BÊN NGOÀI MENU MOBILE */}
       {isMobileMenuOpen && (
-        <div 
-          onClick={closeMenu} 
-          className="md:hidden fixed inset-0 bg-black/40 z-30 backdrop-blur-sm transition-opacity"
-        ></div>
+        <div
+          onClick={closeMenu}
+          className="md:hidden fixed inset-0 bg-[#255456]/35 z-30 backdrop-blur-sm transition-opacity"
+        />
       )}
 
       {/* ========================================== */}
-      {/* 2. SIDEBAR (HỖ TRỢ COLLAPSE TRÊN DESKTOP)  */}
+      {/* 2. SIDEBAR KÍNH MỜ (HỖ TRỢ COLLAPSE VUÔNG) */}
       {/* ========================================== */}
-      <aside 
-        className={`fixed md:relative inset-y-0 left-0 bg-white shadow-2xl md:shadow-none border-r border-gray-100 z-40 flex flex-col transition-all duration-300 ease-in-out
-          ${isMobileMenuOpen ? 'translate-x-0 w-64' : '-translate-x-full md:translate-x-0'} 
-          ${isCollapsed ? 'md:w-20' : 'md:w-64'}
+      <aside
+        className={`fixed md:relative inset-y-0 left-0 ios-glass-sidebar z-40 flex flex-col transition-all duration-300 ease-in-out
+          ${isMobileMenuOpen ? 'translate-x-0 w-68' : '-translate-x-full md:translate-x-0'} 
+          ${isCollapsed ? 'md:w-[84px]' : 'md:w-68'}
         `}
       >
-        {/* Nút thu/phóng (Chỉ hiện trên Desktop) */}
-        <button
-          onClick={() => setIsCollapsed(!isCollapsed)}
-          className="hidden md:flex absolute -right-3 top-8 bg-blue-600 text-white rounded-full p-1.5 shadow-md hover:bg-blue-700 transition-transform hover:scale-110 z-50 border-2 border-white"
+        {/* LOGO + NÚT THU GỌN VUÔNG TO DỄ BẤM */}
+        <div
+          className={`h-20 flex items-center border-b border-[#AFEEEE]/60 px-3.5 transition-all ${
+            isCollapsed ? 'justify-center' : 'justify-between gap-2'
+          }`}
         >
-          {isCollapsed ? <ChevronRight size={14} strokeWidth={3} /> : <ChevronLeft size={14} strokeWidth={3} />}
-        </button>
+          <Link to="/" className="min-w-0">
+            <BrandLogo compact={isCollapsed} subtitle="Cổng Giáo Viên" />
+          </Link>
 
-        {/* LOGO */}
-        <div className="h-20 flex items-center justify-center border-b border-gray-50 px-4 transition-all">
-          {isCollapsed ? (
-            <div className="w-10 h-10 bg-gradient-to-br from-blue-600 to-indigo-600 rounded-xl flex items-center justify-center text-white font-bold text-xl shadow-md">
-              HT
-            </div>
-          ) : (
-            <h2 className="text-2xl font-extrabold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent truncate">
-              Hệ Thống GV
-            </h2>
+          {!isCollapsed && (
+            <button
+              type="button"
+              onClick={() => setIsCollapsed(true)}
+              className="hidden md:flex w-10 h-10 rounded-xl bg-gradient-to-br from-[#008B8B] to-[#006D5B] hover:from-[#007575] hover:to-[#255456] text-white items-center justify-center shadow-md border border-white/40 transition-all hover:scale-105 active:scale-95 shrink-0"
+              title="Thu gọn thanh menu trái"
+              aria-label="Thu gọn thanh menu trái"
+            >
+              <ChevronLeft size={21} strokeWidth={2.6} />
+            </button>
           )}
         </div>
 
+        {/* Nút mở rộng vuông to khi đang thu gọn */}
+        {isCollapsed && (
+          <div className="hidden md:flex justify-center pt-3 px-2">
+            <button
+              type="button"
+              onClick={() => setIsCollapsed(false)}
+              className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#008B8B] to-[#006D5B] hover:from-[#007575] hover:to-[#255456] text-white flex items-center justify-center shadow-md border border-white/50 transition-all hover:scale-105 active:scale-95"
+              title="Mở rộng thanh menu trái"
+              aria-label="Mở rộng thanh menu trái"
+            >
+              <ChevronRight size={22} strokeWidth={2.6} />
+            </button>
+          </div>
+        )}
+
         {/* DANH SÁCH MENU */}
-        <nav className="flex-1 px-3 py-6 space-y-2 overflow-y-auto mt-16 md:mt-0 scrollbar-hide">
-          {menuItems.map((item) => {
+        <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto mt-16 md:mt-0 custom-scrollbar">
+          {MENU_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = isActive(item.path, item.exact);
-            
+
             return (
-              <Link 
+              <Link
                 key={item.path}
-                to={item.path} 
+                to={item.path}
                 onClick={closeMenu}
-                title={isCollapsed ? item.label : ""} // Hiện Tooltip khi thu gọn
-                className={`flex items-center p-3 rounded-xl transition-all duration-200 group ${
-                  active 
-                  ? 'bg-blue-50 text-blue-700 font-bold shadow-sm' 
-                  : 'text-gray-500 hover:bg-gray-50 hover:text-gray-800 font-medium'
-                } ${isCollapsed ? 'justify-center' : 'gap-4'}`}
+                title={isCollapsed ? item.label : ''}
+                className={`flex items-center p-3 rounded-2xl transition-all duration-200 group ${
+                  active
+                    ? 'bg-gradient-to-r from-[#008B8B]/15 via-[#48D1CC]/20 to-[#7FFFD4]/20 text-[#006D5B] font-black shadow-sm border border-[#48D1CC]/60 backdrop-blur-md'
+                    : 'text-[#367588] hover:bg-white/75 hover:text-[#255456] font-semibold border border-transparent hover:border-white/80'
+                } ${isCollapsed ? 'justify-center' : 'gap-3.5'}`}
               >
-                <Icon size={22} className={`shrink-0 transition-transform ${active ? 'scale-110' : 'group-hover:scale-110'}`} />
-                
-                {/* Chỉ hiện chữ khi chưa thu gọn */}
+                <div
+                  className={`p-1.5 rounded-xl transition-all shrink-0 ${
+                    active
+                      ? 'bg-[#008B8B] text-white shadow-sm'
+                      : 'bg-[#F4FAFA]/80 text-[#008B8B] group-hover:bg-[#AFEEEE]/50'
+                  }`}
+                >
+                  <Icon size={18} />
+                </div>
                 {!isCollapsed && (
-                  <span className="whitespace-nowrap tracking-wide">{item.label}</span>
+                  <span className="whitespace-nowrap tracking-wide text-sm">{item.label}</span>
                 )}
               </Link>
             );
           })}
         </nav>
 
-        {/* NÚT ĐĂNG XUẤT */}
-        <div className="p-4 border-t border-gray-100">
-          <button 
-            onClick={handleLogout}
-            title={isCollapsed ? "Đăng xuất" : ""}
-            className={`flex items-center p-3 w-full rounded-xl text-red-500 hover:bg-red-50 hover:text-red-600 transition-all font-bold group ${isCollapsed ? 'justify-center' : 'gap-4'}`}
+        {/* NÚT VỀ TRANG CHỦ DẠNG KÍNH MỜ */}
+        <div className="p-3.5 border-t border-[#AFEEEE]/60">
+          <button
+            type="button"
+            onClick={handleGoHome}
+            title={isCollapsed ? 'Về Trang Chủ' : ''}
+            className={`ios-glass-btn flex items-center p-3 w-full rounded-2xl text-[#007575] hover:text-[#006D5B] font-bold group ${
+              isCollapsed ? 'justify-center' : 'gap-3.5'
+            }`}
           >
-            <LogOut size={22} className="shrink-0 group-hover:-translate-x-1 transition-transform" />
-            {!isCollapsed && <span className="whitespace-nowrap">Đăng xuất</span>}
+            <LogOut size={19} className="shrink-0 group-hover:-translate-x-0.5 transition-transform" />
+            {!isCollapsed && <span className="whitespace-nowrap text-sm">Về Trang Chủ</span>}
           </button>
         </div>
       </aside>
 
       {/* ========================================== */}
-      {/* 3. KHU VỰC NỘI DUNG CHÍNH                  */}
+      {/* 3. KHU VỰC NỘI DUNG CHÍNH + TOPBAR + FOOTER */}
       {/* ========================================== */}
-      <main className="flex-1 overflow-y-auto p-4 md:p-8 pt-20 md:pt-8 w-full transition-all duration-300 relative">
-        {/* Nền trang trí siêu nhẹ */}
-        <div className="absolute top-0 left-0 w-full h-64 bg-gradient-to-b from-blue-50/50 to-transparent -z-10 pointer-events-none"></div>
-        
-        {/* Khung chứa Outlet */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 min-h-full">
-          <Outlet />
+      <main className="flex-1 overflow-y-auto pt-20 md:pt-0 w-full transition-all duration-300 relative custom-scrollbar flex flex-col">
+        {/* TOPBAR KÍNH MỜ IPHONE CHO DESKTOP (GHIM SỐ NGƯỜI TRUY CẬP NGAY ĐÂY) */}
+        <header className="hidden md:flex sticky top-0 z-30 mx-4 lg:mx-7 mt-4 mb-2 px-4 py-2.5 rounded-2xl ios-glass-panel items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsCollapsed((v) => !v)}
+              className="w-10 h-10 rounded-xl ios-glass-btn flex items-center justify-center text-[#007575] hover:text-[#006D5B] shrink-0"
+              title={isCollapsed ? 'Mở rộng menu trái' : 'Thu gọn menu trái'}
+              aria-label={isCollapsed ? 'Mở rộng menu trái' : 'Thu gọn menu trái'}
+            >
+              {isCollapsed ? (
+                <ChevronRight size={21} strokeWidth={2.5} />
+              ) : (
+                <ChevronLeft size={21} strokeWidth={2.5} />
+              )}
+            </button>
+
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#5F9EA0]">
+                Cổng Giáo Viên Onl-Learning
+              </p>
+              <h1 className="text-base font-black text-[#255456] truncate">{currentMenu.label}</h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Bộ đếm số người đang truy cập ghi đè ngay trên Topbar */}
+            <OnlineStatusWidget variant="topbar" />
+
+            <Link
+              to="/"
+              className="ios-glass-btn hidden lg:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-[#007575]"
+              title="Mở trang chủ học viên"
+            >
+              <ExternalLink size={14} /> Trang chủ
+            </Link>
+
+            <div className="ios-glass-btn flex items-center gap-2 px-3 py-1.5 rounded-xl">
+              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#008B8B] to-[#20B2AA] text-white font-black text-xs flex items-center justify-center shrink-0">
+                {teacherName.charAt(0).toUpperCase()}
+              </div>
+              <div className="leading-tight hidden xl:block">
+                <div className="text-xs font-black text-[#255456] max-w-[140px] truncate">
+                  {teacherName}
+                </div>
+                <div className="text-[10px] font-bold text-[#5F9EA0]">{teacherRole}</div>
+              </div>
+            </div>
+
+            <NotificationBell />
+          </div>
+        </header>
+
+        {/* KHUNG NỘI DUNG CHÍNH + FOOTER LIÊN HỆ & GIỚI THIỆU */}
+        <div className="flex-1 px-4 lg:px-7 py-4 flex flex-col">
+          <div className="ios-glass-panel rounded-3xl p-4 sm:p-6 md:p-7 flex-1">
+            <Outlet />
+          </div>
+
+          {/* Footer Giới thiệu & Liên hệ đồng bộ như Trang Chủ */}
+          <SiteFooter compact />
         </div>
       </main>
     </div>

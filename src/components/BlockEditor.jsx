@@ -25,7 +25,7 @@ export default function BlockEditor({ initialContent, onChange }) {
   }, [editor, initialContent, isLoaded]);
 
   return (
-    <div className="bg-white rounded-lg overflow-hidden border border-gray-300 shadow-sm transition-all hover:border-blue-400">
+    <div className="bg-white rounded-lg overflow-hidden border border-[#5F9EA0]/40 shadow-sm transition-all hover:border-[#00CED1]">
       <BlockNoteView
         editor={editor}
         theme="light"
