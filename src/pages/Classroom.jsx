@@ -68,7 +68,6 @@ export default function Classroom() {
   const [classInfo, setClassInfo] = useState(null);
   const [classMembers, setClassMembers] = useState([]);
   const [folders, setFolders] = useState([]);
-  const [foldersSupabaseReady, setFoldersSupabaseReady] = useState(true);
   const [selectedFolderId, setSelectedFolderId] = useState('all'); // 'all' | 'general' | folder.id
 
   const [posts, setPosts] = useState([]);
@@ -160,7 +159,6 @@ export default function Classroom() {
       setClassInfo(cData || null);
       setClassMembers(memberData || []);
       setFolders(folderRes.folders || []);
-      setFoldersSupabaseReady(folderRes.supabaseReady);
       setClassExams(assignData || []);
 
       const formattedPosts = (pData || []).map((post) => ({
@@ -398,11 +396,6 @@ export default function Classroom() {
         if (res.folder?.id) {
           setSelectedFolderId(res.folder.id);
         }
-        if (!res.savedToSupabase) {
-          alert(
-            '⚠️ Đã tạo thư mục tạm cục bộ. Hãy chạy lại file supabase_migration.sql trong Supabase SQL Editor để đồng bộ thư mục cho tất cả học sinh!'
-          );
-        }
       }
       setShowFolderForm(false);
       setEditingFolder(null);
@@ -491,11 +484,6 @@ export default function Classroom() {
       if (error && /column|schema/i.test(error.message || '')) {
         const retry = await supabase.from('class_posts').insert([basePayload]);
         error = retry.error;
-        if (!error && (postFolderId || externalLinks.length > 0)) {
-          alert(
-            '⚠️ Bài đã đăng nhưng cột folder_id / external_links chưa có trên Supabase. Hãy chạy file supabase_migration.sql để lưu đủ thư mục & link!'
-          );
-        }
       }
       if (error) throw error;
 
@@ -545,9 +533,6 @@ export default function Classroom() {
       if (error && /column|schema/i.test(error.message || '')) {
         const retry = await supabase.from('exam_assignments').insert([basePayload]);
         error = retry.error;
-        if (!error && (assignDeadline || assignFolderId)) {
-          alert('⚠️ Đề đã giao vào lớp. Chạy supabase_migration.sql để lưu thêm thư mục & hạn nộp!');
-        }
       }
       if (error) {
         if (error.code === '23505') {
@@ -585,7 +570,7 @@ export default function Classroom() {
     const val = newFolderId || null;
     const { error } = await supabase.from('class_posts').update({ folder_id: val }).eq('id', postId);
     if (error) {
-      alert('Không thể đổi thư mục (hãy chắc chắn đã chạy supabase_migration.sql): ' + error.message);
+      alert('Không thể đổi thư mục: ' + error.message);
       return;
     }
     setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, folder_id: val } : p)));
@@ -598,7 +583,7 @@ export default function Classroom() {
       .update({ folder_id: val })
       .eq('id', assignId);
     if (error) {
-      alert('Không thể đổi thư mục đề thi (hãy chắc chắn đã chạy supabase_migration.sql): ' + error.message);
+      alert('Không thể đổi thư mục đề thi: ' + error.message);
       return;
     }
     setClassExams((prev) => prev.map((a) => (a.id === assignId ? { ...a, folder_id: val } : a)));
@@ -1217,12 +1202,6 @@ export default function Classroom() {
                 );
               })}
             </div>
-
-            {!foldersSupabaseReady && (
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-800">
-                Chạy lại <code>supabase_migration.sql</code> để đồng bộ thư mục lớp cho học sinh trên nhiều máy.
-              </div>
-            )}
           </div>
 
           {/* Sĩ số lớp nhanh */}

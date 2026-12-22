@@ -16,12 +16,23 @@ import {
   Image as ImageIcon,
   Link2,
   Paperclip,
+  LogIn,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { getTeachers, saveTeachers, subscribePlatformStore } from '../data/platformStore';
 import { fetchAllCoursesMerged, fetchLessonsForTeacher } from '../utils/courseSync';
 import { formatVietnamDateTime } from '../utils/examGrading';
 import LessonViewerModal from '../components/LessonViewerModal';
+
+function readAuthUser() {
+  const id = localStorage.getItem('user_id');
+  if (!id) return null;
+  return {
+    id,
+    name: localStorage.getItem('user_name') || 'Thành viên Onl-Learning',
+    role: localStorage.getItem('user_role') || 'student',
+  };
+}
 
 function makeLocalReviewId() {
   return `rev-${Date.now()}`;
@@ -36,8 +47,8 @@ export default function TeacherDetail() {
   const [activeTab, setActiveTab] = useState('lessons');
   const [activeLesson, setActiveLesson] = useState(null);
 
-  // Form bình luận & đánh giá giáo viên
-  const [reviewerName, setReviewerName] = useState(() => localStorage.getItem('user_name') || '');
+  // Tự động lấy đúng tài khoản đang đăng nhập khi gửi đánh giá
+  const [authUser, setAuthUser] = useState(() => readAuthUser());
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewContent, setReviewContent] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
@@ -87,9 +98,14 @@ export default function TeacherDetail() {
 
     loadAllForTeacher();
     const unsub = subscribePlatformStore(loadAllForTeacher);
+    const onAuth = () => setAuthUser(readAuthUser());
+    window.addEventListener('onl-auth-updated', onAuth);
+    window.addEventListener('storage', onAuth);
     return () => {
       active = false;
       unsub();
+      window.removeEventListener('onl-auth-updated', onAuth);
+      window.removeEventListener('storage', onAuth);
     };
   }, [id]);
 
@@ -136,10 +152,14 @@ export default function TeacherDetail() {
 
   const handleAddReview = async (e) => {
     e.preventDefault();
+    if (!authUser) {
+      alert('Vui lòng đăng nhập tài khoản để gửi đánh giá & bình luận!');
+      return;
+    }
     if (!reviewContent.trim()) return;
     setSubmittingReview(true);
 
-    const author = reviewerName.trim() || localStorage.getItem('user_name') || 'Học viên Onl-Learning';
+    const author = authUser.name.trim() || 'Thành viên Onl-Learning';
     const content = reviewContent.trim();
 
     try {
@@ -149,7 +169,7 @@ export default function TeacherDetail() {
         .insert([
           {
             teacher_id: teacher.id,
-            user_id: localStorage.getItem('user_id') || null,
+            user_id: authUser.id,
             author_name: author,
             rating: reviewRating,
             content,
@@ -465,65 +485,93 @@ export default function TeacherDetail() {
       {/* TAB 3: ĐÁNH GIÁ & BÌNH LUẬN VÀO TỪNG GIÁO VIÊN */}
       {activeTab === 'reviews' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Form viết đánh giá & bình luận */}
-          <form
-            onSubmit={handleAddReview}
-            className="lg:col-span-1 bg-white rounded-2xl border border-[#AFEEEE] p-6 shadow-sm h-fit space-y-4"
-          >
-            <h3 className="font-black text-lg text-[#255456]">Gửi đánh giá & bình luận</h3>
-            <div>
-              <label className="block text-xs font-bold text-[#255456] mb-1">Tên hiển thị của bạn</label>
-              <input
-                type="text"
-                value={reviewerName}
-                onChange={(e) => setReviewerName(e.target.value)}
-                placeholder="VD: Nguyễn Văn A (12A1)"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#5F9EA0]/40 text-sm focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-[#255456] mb-1.5">
-                Chấm điểm giáo viên (1 – 5 sao)
-              </label>
-              <div className="flex items-center gap-1.5">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setReviewRating(star)}
-                    className="p-1 transition-transform hover:scale-110"
-                  >
-                    <Star
-                      size={26}
-                      className={star <= reviewRating ? 'text-amber-400 fill-amber-400' : 'text-gray-300'}
-                    />
-                  </button>
-                ))}
-                <span className="ml-2 text-sm font-black text-[#008B8B]">{reviewRating}/5</span>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-[#255456] mb-1">Nội dung bình luận *</label>
-              <textarea
-                rows="4"
-                required
-                value={reviewContent}
-                onChange={(e) => setReviewContent(e.target.value)}
-                placeholder="Chia sẻ cảm nhận về cách giảng dạy, tài liệu của thầy/cô..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#5F9EA0]/40 text-sm focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none resize-none"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={submittingReview}
-              className="w-full bg-[#008B8B] hover:bg-[#006D5B] text-white py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 transition-colors"
+          {/* Form viết đánh giá & bình luận (dùng đúng tài khoản đang đăng nhập) */}
+          {authUser ? (
+            <form
+              onSubmit={handleAddReview}
+              className="lg:col-span-1 bg-white rounded-2xl border border-[#AFEEEE] p-6 shadow-sm h-fit space-y-4"
             >
-              <Send size={16} /> {submittingReview ? 'Đang gửi...' : 'Đăng Bình Luận'}
-            </button>
-          </form>
+              <h3 className="font-black text-lg text-[#255456]">Gửi đánh giá & bình luận</h3>
+              <div className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F4FAFA] border border-[#AFEEEE]">
+                <div className="w-9 h-9 rounded-full bg-[#008B8B] text-white font-black text-sm flex items-center justify-center shrink-0">
+                  {authUser.name?.charAt(0)?.toUpperCase() || 'U'}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-[#5F9EA0]">Tài khoản đánh giá</p>
+                  <p className="text-sm font-black text-[#255456] truncate">
+                    {authUser.name}{' '}
+                    <span className="text-[10px] font-bold text-[#008B8B]">
+                      (
+                      {authUser.role === 'teacher'
+                        ? 'Giáo viên'
+                        : authUser.role === 'super_admin'
+                        ? 'Quản trị viên'
+                        : 'Học sinh'}
+                      )
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#255456] mb-1.5">
+                  Chấm điểm giáo viên (1 – 5 sao)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => setReviewRating(star)}
+                      className="p-1 transition-transform hover:scale-110"
+                    >
+                      <Star
+                        size={26}
+                        className={star <= reviewRating ? 'text-amber-400 fill-amber-400' : 'text-gray-300'}
+                      />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-sm font-black text-[#008B8B]">{reviewRating}/5</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#255456] mb-1">Nội dung bình luận *</label>
+                <textarea
+                  rows="4"
+                  required
+                  value={reviewContent}
+                  onChange={(e) => setReviewContent(e.target.value)}
+                  placeholder="Chia sẻ cảm nhận về cách giảng dạy, tài liệu của thầy/cô..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#5F9EA0]/40 text-sm focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none resize-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingReview}
+                className="w-full bg-[#008B8B] hover:bg-[#006D5B] text-white py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 transition-colors"
+              >
+                <Send size={16} /> {submittingReview ? 'Đang gửi...' : 'Đăng Bình Luận'}
+              </button>
+            </form>
+          ) : (
+            <div className="lg:col-span-1 bg-white rounded-2xl border border-[#AFEEEE] p-6 shadow-sm h-fit space-y-4 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#AFEEEE]/45 text-[#008B8B] flex items-center justify-center mx-auto">
+                <LogIn size={22} />
+              </div>
+              <h3 className="font-black text-base text-[#255456]">Đăng nhập để gửi đánh giá</h3>
+              <p className="text-xs text-gray-500 leading-relaxed">
+                Hệ thống tự động ghi nhận đánh giá theo đúng tài khoản bạn đang đăng nhập để tránh giả mạo.
+              </p>
+              <Link
+                to="/auth"
+                className="w-full inline-flex items-center justify-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white py-2.5 rounded-xl font-bold text-sm transition-colors"
+              >
+                <LogIn size={16} /> Đăng nhập ngay
+              </Link>
+            </div>
+          )}
 
           {/* Danh sách bình luận */}
           <div className="lg:col-span-2 space-y-4">

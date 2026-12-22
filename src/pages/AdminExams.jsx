@@ -1,13 +1,17 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from '../supabaseClient';
 import {
   Search, FileText, Clock, Settings, Copy, Trash2, Filter, Globe,
   Lock, BookOpen, UserPlus, Users, X, Save, Calendar, Plus,
-  Folder, FolderPlus, Edit3, Check, MoveRight, Eye
+  Folder, FolderPlus, Edit3, Check, MoveRight, Eye, Shuffle
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import SafeLatex from './SafeLatex';
+import QuestionContentWithImage from '../components/QuestionContentWithImage';
 import ExamPreviewModal from '../components/ExamPreviewModal';
+import GradeClassFolderExplorer from '../components/GradeClassFolderExplorer';
+import { CLASSES_UPDATED_EVENT, getClassGradeId, getExamGradeId } from '../utils/gradeHierarchy';
 import {
   formatVietnamDateTime,
   getExamWindowStatus,
@@ -23,6 +27,13 @@ import {
   assignExamToFolder,
   readLocalExamFolderMap,
 } from '../utils/examFolderSync';
+import {
+  ANSWER_VIEW_MODES,
+  getExamAnswerPolicy,
+  attachPolicyToAnswerKey,
+  saveLocalExamAnswerPolicy,
+  getAnswerPolicyBadgeText,
+} from '../utils/answerPolicy';
 
 export default function AdminExams() {
   const [exams, setExams] = useState([]);
@@ -32,10 +43,15 @@ export default function AdminExams() {
   const [filterSubject, setFilterSubject] = useState('all');
   const [classes, setClasses] = useState([]);
   const [classFolders, setClassFolders] = useState([]);
+  const [examAssignments, setExamAssignments] = useState([]);
+
+  // Cây điều hướng 3 tầng: Khối 10/11/12 -> Lớp -> Thư mục
+  const [selectedGrade, setSelectedGrade] = useState('all'); // 'all' | '10' | '11' | '12' | 'other'
+  const [selectedClassFilter, setSelectedClassFilter] = useState('all'); // 'all' | classId | 'unassigned'
+  const [selectedClassFolderFilter, setSelectedClassFolderFilter] = useState('all'); // 'all' | 'general' | classFolderId
 
   // THƯ MỤC KHO ĐỀ THI (Tạo / Sửa / Đổi tên / Xóa / Di chuyển đề)
   const [examFolders, setExamFolders] = useState([]);
-  const [examFoldersSupabaseReady, setExamFoldersSupabaseReady] = useState(true);
   const [localFolderMap, setLocalFolderMap] = useState(() => readLocalExamFolderMap());
   const [selectedExamFolder, setSelectedExamFolder] = useState('all'); // 'all' | 'unassigned' | folder.id
   const [showCreateFolder, setShowCreateFolder] = useState(false);
@@ -68,6 +84,8 @@ export default function AdminExams() {
     is_shuffle_options: false,
     start_time: '',
     end_time: '',
+    answer_view_mode: ANSWER_VIEW_MODES.IMMEDIATE,
+    answer_min_score: 5,
   });
   const [examQuestions, setExamQuestions] = useState([]);
   const [pdfAnswerKey, setPdfAnswerKey] = useState({ answers: {}, types: {} });
@@ -84,7 +102,6 @@ export default function AdminExams() {
   const loadExamFolders = useCallback(async () => {
     const res = await fetchExamFolders();
     setExamFolders(res.folders || []);
-    setExamFoldersSupabaseReady(res.supabaseReady);
     setLocalFolderMap(readLocalExamFolderMap());
   }, []);
 
@@ -92,7 +109,29 @@ export default function AdminExams() {
     fetchData();
     fetchClasses();
     loadExamFolders();
+    const onClassesChanged = () => {
+      fetchClasses();
+      fetchData();
+    };
+    window.addEventListener(CLASSES_UPDATED_EVENT, onClassesChanged);
+    return () => window.removeEventListener(CLASSES_UPDATED_EVENT, onClassesChanged);
   }, [loadExamFolders]);
+
+  useEffect(() => {
+    if (!editingExam) return undefined;
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setEditingExam(null);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [editingExam]);
+
+  const scrollToEditQuestion = useCallback((idx) => {
+    const el = document.getElementById(`edit-exam-q-${idx}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   const fetchClasses = async () => {
     const teacherId = localStorage.getItem('user_id');
@@ -127,6 +166,17 @@ export default function AdminExams() {
 
       if (error) throw error;
       setExams(examData || []);
+
+      // Tải danh sách giao bài theo lớp & thư mục lớp để lọc 3 tầng Khối -> Lớp -> Thư mục
+      let assignRes = await supabase
+        .from('exam_assignments')
+        .select('id, class_id, exam_id, folder_id');
+      if (assignRes.error) {
+        assignRes = await supabase
+          .from('exam_assignments')
+          .select('id, class_id, exam_id');
+      }
+      setExamAssignments(assignRes.data || []);
     } catch (error) {
       console.error('Lỗi lấy dữ liệu:', error.message);
     } finally {
@@ -246,6 +296,7 @@ export default function AdminExams() {
 
   // Mở Modal Cài đặt & Chỉnh sửa Đề thi
   const openEditModal = async (exam) => {
+    const policy = getExamAnswerPolicy(exam);
     setEditingExam(exam);
     setEditTab('info');
     setEditForm({
@@ -259,6 +310,8 @@ export default function AdminExams() {
       is_shuffle_options: Boolean(exam.is_shuffle_options),
       start_time: toDatetimeLocalValue(exam.start_time),
       end_time: toDatetimeLocalValue(exam.end_time),
+      answer_view_mode: policy.mode,
+      answer_min_score: policy.minScore,
     });
     setPdfAnswerKey({
       answers: { ...(exam.answer_key?.answers || {}) },
@@ -291,6 +344,13 @@ export default function AdminExams() {
 
     setSavingEdit(true);
     try {
+      const parsedMinScore = Math.max(0, Math.min(10, Number(editForm.answer_min_score) || 0));
+      const answerPolicy = {
+        mode: editForm.answer_view_mode || ANSWER_VIEW_MODES.IMMEDIATE,
+        minScore: parsedMinScore,
+      };
+      const mergedAnswerKey = attachPolicyToAnswerKey(editingExam.answer_key, answerPolicy);
+
       const baseUpdate = {
         title: editForm.title.trim(),
         subject_id: editForm.subject_id || null,
@@ -299,22 +359,23 @@ export default function AdminExams() {
         is_public: editForm.is_public,
         is_shuffle_questions: editForm.is_shuffle_questions,
         is_shuffle_options: editForm.is_shuffle_options,
+        answer_key: mergedAnswerKey,
       };
       const extendedUpdate = {
         ...baseUpdate,
         start_time: editForm.start_time ? new Date(editForm.start_time).toISOString() : null,
         end_time: editForm.end_time ? new Date(editForm.end_time).toISOString() : null,
+        answer_view_mode: answerPolicy.mode,
+        answer_min_score: parsedMinScore,
       };
 
       let { error } = await supabase.from('exams').update(extendedUpdate).eq('id', editingExam.id);
       if (error && /column|schema/i.test(error.message || '')) {
         const retry = await supabase.from('exams').update(baseUpdate).eq('id', editingExam.id);
         error = retry.error;
-        if (!error && (editForm.start_time || editForm.end_time)) {
-          alert('⚠️ Đã lưu thông tin cơ bản. Hãy chạy file supabase_migration.sql trên Supabase để lưu giờ mở/đóng đề!');
-        }
       }
       if (error) throw error;
+      saveLocalExamAnswerPolicy(editingExam.id, answerPolicy);
 
       // Đồng bộ thư mục kho đề của bài thi (hỗ trợ cả Supabase và cục bộ)
       const currentFolderId = getEffectiveExamFolderId(editingExam) || '';
@@ -411,7 +472,6 @@ export default function AdminExams() {
     setSavingEdit(true);
     try {
       if (examQuestions.length > 0) {
-        let missingExplanationCol = false;
         for (const row of examQuestions) {
           const q = row.question_bank;
           const basePayload = {
@@ -429,14 +489,10 @@ export default function AdminExams() {
             .eq('id', q.id);
 
           if (error && /column|schema/i.test(error.message || '')) {
-            missingExplanationCol = true;
             const retry = await supabase.from('question_bank').update(basePayload).eq('id', q.id);
             error = retry.error;
           }
           if (error) throw error;
-        }
-        if (missingExplanationCol) {
-          alert('⚠️ Đã lưu câu hỏi & đáp án. Hãy chạy file supabase_migration.sql để lưu thêm mục Lời giải chi tiết!');
         }
       } else {
         // Đề PDF: lưu bảng answer_key
@@ -545,6 +601,68 @@ export default function AdminExams() {
     }
   };
 
+  // Bản đồ examId -> danh sách giao lớp & thư mục lớp
+  const assignmentsByExamId = useMemo(() => {
+    const classById = new Map(classes.map((c) => [String(c.id), c]));
+    const map = new Map();
+    for (const a of examAssignments) {
+      const eid = String(a.exam_id);
+      if (!map.has(eid)) map.set(eid, []);
+      map.get(eid).push({
+        ...a,
+        classObj: classById.get(String(a.class_id)) || null,
+      });
+    }
+    return map;
+  }, [examAssignments, classes]);
+
+  const classesInSelectedGrade = useMemo(() => {
+    if (selectedGrade === 'all') return classes;
+    return classes.filter((cls) => getClassGradeId(cls) === selectedGrade);
+  }, [classes, selectedGrade]);
+
+  const classFoldersInSelectedClass = useMemo(() => {
+    if (selectedClassFilter === 'all' || selectedClassFilter === 'unassigned') return [];
+    return classFolders.filter((f) => String(f.class_id) === String(selectedClassFilter));
+  }, [classFolders, selectedClassFilter]);
+
+  const hierarchyCounts = useMemo(() => {
+    const gradeCounts = { all: exams.length, '10': 0, '11': 0, '12': 0, other: 0 };
+    const classCounts = {};
+    let unassignedClassCount = 0;
+
+    for (const ex of exams) {
+      const assigns = assignmentsByExamId.get(String(ex.id)) || [];
+      const assignedClsObjs = assigns.map((a) => a.classObj).filter(Boolean);
+      const gId = getExamGradeId(ex, assignedClsObjs);
+      gradeCounts[gId] = (gradeCounts[gId] || 0) + 1;
+
+      if (assigns.length === 0) {
+        if (selectedGrade === 'all' || gId === selectedGrade) unassignedClassCount += 1;
+      } else {
+        const seenCid = new Set();
+        for (const a of assigns) {
+          const cid = String(a.class_id);
+          if (!seenCid.has(cid)) {
+            seenCid.add(cid);
+            classCounts[cid] = (classCounts[cid] || 0) + 1;
+          }
+        }
+      }
+    }
+
+    const folderCounts = { general: 0 };
+    if (selectedClassFilter !== 'all' && selectedClassFilter !== 'unassigned') {
+      for (const a of examAssignments) {
+        if (String(a.class_id) !== String(selectedClassFilter)) continue;
+        if (!a.folder_id) folderCounts.general += 1;
+        else folderCounts[String(a.folder_id)] = (folderCounts[String(a.folder_id)] || 0) + 1;
+      }
+    }
+
+    return { gradeCounts, classCounts, unassignedClassCount, folderCounts };
+  }, [exams, assignmentsByExamId, selectedGrade, selectedClassFilter, examAssignments]);
+
   const examFolderCounts = useMemo(() => {
     const counts = { all: exams.length, unassigned: 0 };
     for (const ex of exams) {
@@ -566,6 +684,30 @@ export default function AdminExams() {
   const filteredExams = exams.filter((exam) => {
     const matchSearch = (exam.title || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchSubject = filterSubject === 'all' || exam.subject_id === filterSubject;
+    const assigns = assignmentsByExamId.get(String(exam.id)) || [];
+    const assignedClsObjs = assigns.map((a) => a.classObj).filter(Boolean);
+    const examGradeId = getExamGradeId(exam, assignedClsObjs);
+
+    if (selectedGrade !== 'all') {
+      const matchClassGrade = assignedClsObjs.some((c) => getClassGradeId(c) === selectedGrade);
+      if (examGradeId !== selectedGrade && !matchClassGrade) return false;
+    }
+
+    if (selectedClassFilter === 'unassigned') {
+      if (assigns.length > 0) return false;
+    } else if (selectedClassFilter !== 'all') {
+      const assignsInClass = assigns.filter((a) => String(a.class_id) === String(selectedClassFilter));
+      if (assignsInClass.length === 0) return false;
+      if (selectedClassFolderFilter !== 'all') {
+        const matchClsFolder = assignsInClass.some((a) =>
+          selectedClassFolderFilter === 'general'
+            ? !a.folder_id
+            : String(a.folder_id || '') === String(selectedClassFolderFilter)
+        );
+        if (!matchClsFolder) return false;
+      }
+    }
+
     const fId = getEffectiveExamFolderId(exam);
     const matchFolder =
       selectedExamFolder === 'all'
@@ -581,13 +723,34 @@ export default function AdminExams() {
       {/* HEADER */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-[#AFEEEE]/60 pb-6">
         <div>
-          <h2 className="text-2xl font-bold text-[#255456]">Quản lý Kho Đề Thi</h2>
-          <p className="text-gray-500">Sắp xếp đề thi theo thư mục, cài đặt lịch mở/đóng đề và chỉnh sửa câu hỏi trực tiếp</p>
+          <h2 className="text-2xl font-bold text-[#255456]">Quản lý Kho Đề Thi (Khối 10 / 11 / 12 → Lớp → Thư mục)</h2>
+          <p className="text-gray-500">Chọn theo Khối lớp → Lớp học → Thư mục đề, cài đặt lịch mở/đóng đề và chỉnh sửa trực tiếp</p>
         </div>
         <Link to="/admin/smart-upload" className="bg-[#008B8B] hover:bg-[#006D5B] text-white px-6 py-3 rounded-xl font-bold shadow-sm transition-colors">
           + Tạo Đề Mới
         </Link>
       </div>
+
+      {/* CÂY THƯ MỤC 3 TẦNG: KHỐI 10/11/12 -> LỚP -> THƯ MỤC LỚP */}
+      <GradeClassFolderExplorer
+        selectedGrade={selectedGrade}
+        onSelectGrade={setSelectedGrade}
+        gradeCounts={hierarchyCounts.gradeCounts}
+        classesInGrade={classesInSelectedGrade}
+        selectedClassId={selectedClassFilter}
+        onSelectClass={setSelectedClassFilter}
+        classCounts={hierarchyCounts.classCounts}
+        unassignedClassCount={hierarchyCounts.unassignedClassCount}
+        foldersInScope={classFoldersInSelectedClass}
+        selectedFolderId={selectedClassFolderFilter}
+        onSelectFolder={setSelectedClassFolderFilter}
+        folderCounts={hierarchyCounts.folderCounts}
+        onClassesMutated={() => {
+          fetchClasses();
+          fetchData();
+        }}
+        itemUnitLabel="đề"
+      />
 
       {folderStatusMsg && (
         <div className="bg-[#7FFFD4]/25 border border-[#20B2AA] text-[#006D5B] px-4 py-3 rounded-xl text-sm font-bold">
@@ -847,13 +1010,6 @@ export default function AdminExams() {
               })
             )}
           </div>
-
-          {!examFoldersSupabaseReady && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-800">
-              Thư mục kho đề đang lưu tạm trên trình duyệt này. Chạy thêm phần 16 của{' '}
-              <code>supabase_migration.sql</code> trên Supabase để đồng bộ nhiều máy.
-            </div>
-          )}
         </aside>
 
         {/* CỘT PHẢI: DANH SÁCH ĐỀ THI */}
@@ -963,7 +1119,24 @@ export default function AdminExams() {
                   </div>
                 )}
 
-                <div className="bg-[#F4FAFA] rounded-xl p-3 mb-4 flex justify-between items-center border border-[#AFEEEE]/60 mt-auto">
+                  <div className="bg-[#F4FAFA] rounded-xl px-3 py-2 mb-3 border border-[#AFEEEE]/70 text-xs font-bold text-[#007575] flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <Eye size={13} className="text-[#008B8B] shrink-0" />
+                      <span className="truncate">{getAnswerPolicyBadgeText(exam)}</span>
+                    </span>
+                    {(exam.is_shuffle_questions || exam.is_shuffle_options) && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black bg-[#7FFFD4]/35 text-[#006D5B] px-2 py-0.5 rounded-full shrink-0">
+                        <Shuffle size={10} />
+                        {exam.is_shuffle_questions && exam.is_shuffle_options
+                          ? 'Trộn câu + Đáp án'
+                          : exam.is_shuffle_questions
+                          ? 'Trộn câu hỏi'
+                          : 'Trộn đáp án & Đ/S'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="bg-[#F4FAFA] rounded-xl p-3 mb-4 flex justify-between items-center border border-[#AFEEEE]/60 mt-auto">
                   <div className="overflow-hidden">
                     <p className="text-xs text-[#5F9EA0] font-bold uppercase mb-1">Mã đề thi</p>
                     <p className="font-mono text-[#255456] truncate text-sm">{exam.id}</p>
@@ -1121,364 +1294,542 @@ export default function AdminExams() {
       </div>
 
       {/* ================================================================= */}
-      {/* MODAL CHỈNH SỬA ĐỀ THI (LỊCH MỞ/ĐÓNG + SỬA CÂU HỎI & ĐÁP ÁN)      */}
+      {/* MODAL CHỈNH SỬA ĐỀ THI (PORTAL TO BODY - RỘNG & VỪA VẶN MÀN HÌNH) */}
       {/* ================================================================= */}
-      {editingExam && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden border border-[#48D1CC]">
-            <div className="px-6 py-4 bg-[#255456] text-white flex items-center justify-between gap-4">
-              <div className="truncate">
-                <p className="text-xs text-[#7FFFD4] font-bold">Chỉnh sửa bài thi</p>
-                <h3 className="font-black text-lg truncate">{editingExam.title}</h3>
+      {editingExam &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[120] bg-[#102a2c]/65 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 lg:p-5"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setEditingExam(null);
+            }}
+          >
+            <div className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl w-[96vw] max-w-[1440px] h-[94vh] max-h-[94vh] flex flex-col overflow-hidden border border-[#48D1CC]/80">
+              {/* HEADER */}
+              <div className="px-5 sm:px-7 py-4 bg-gradient-to-r from-[#255456] via-[#007575] to-[#20B2AA] text-white flex items-center justify-between gap-4 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 mb-0.5">
+                    <span className="text-[11px] uppercase tracking-wider text-[#7FFFD4] font-black">
+                      Chỉnh sửa bài thi
+                    </span>
+                    {editingExam.subjects?.name && (
+                      <span className="text-[11px] bg-white/15 text-white px-2.5 py-0.5 rounded-full font-bold">
+                        {editingExam.subjects.name}
+                      </span>
+                    )}
+                    <span className="text-[11px] bg-white/15 text-[#AFEEEE] px-2.5 py-0.5 rounded-full font-bold">
+                      {examQuestions.length || editingExam.total_questions || 0} câu hỏi
+                    </span>
+                  </div>
+                  <h3 className="font-black text-lg sm:text-xl truncate">{editingExam.title}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingExam(null)}
+                  className="w-10 h-10 rounded-xl bg-white/15 hover:bg-red-500 flex items-center justify-center transition-colors shrink-0"
+                  title="Đóng (Esc)"
+                  aria-label="Đóng cửa sổ chỉnh sửa"
+                >
+                  <X size={20} />
+                </button>
               </div>
-              <button onClick={() => setEditingExam(null)} className="p-2 rounded-full bg-white/15 hover:bg-red-500">
-                <X size={18} />
-              </button>
-            </div>
 
-            {/* Tabs */}
-            <div className="px-6 pt-3 bg-[#F4FAFA] border-b border-[#AFEEEE] flex gap-2">
-              <button
-                onClick={() => setEditTab('info')}
-                className={`px-4 py-2.5 rounded-t-xl font-bold text-sm border-b-2 ${
-                  editTab === 'info' ? 'border-[#008B8B] text-[#008B8B] bg-white' : 'border-transparent text-gray-500'
-                }`}
-              >
-                Cài đặt chung & Giờ mở/đóng đề
-              </button>
-              <button
-                onClick={() => setEditTab('questions')}
-                className={`px-4 py-2.5 rounded-t-xl font-bold text-sm border-b-2 ${
-                  editTab === 'questions' ? 'border-[#008B8B] text-[#008B8B] bg-white' : 'border-transparent text-gray-500'
-                }`}
-              >
-                Chỉnh sửa câu hỏi & đáp án ({examQuestions.length || editingExam.total_questions})
-              </button>
-            </div>
+              {/* TABS */}
+              <div className="px-5 sm:px-7 pt-3 bg-[#F4FAFA] border-b border-[#AFEEEE] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditTab('info')}
+                    className={`px-4 sm:px-5 py-2.5 rounded-t-xl font-bold text-sm border-b-2 transition-colors ${
+                      editTab === 'info'
+                        ? 'border-[#008B8B] text-[#007575] bg-white shadow-xs'
+                        : 'border-transparent text-gray-500 hover:text-[#255456]'
+                    }`}
+                  >
+                    Cài đặt chung &amp; Giờ mở/đóng đề
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditTab('questions')}
+                    className={`px-4 sm:px-5 py-2.5 rounded-t-xl font-bold text-sm border-b-2 transition-colors ${
+                      editTab === 'questions'
+                        ? 'border-[#008B8B] text-[#007575] bg-white shadow-xs'
+                        : 'border-transparent text-gray-500 hover:text-[#255456]'
+                    }`}
+                  >
+                    Chỉnh sửa câu hỏi &amp; đáp án ({examQuestions.length || editingExam.total_questions})
+                  </button>
+                </div>
 
-            <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
-              {editTab === 'info' ? (
-                <form id="edit-exam-info-form" onSubmit={handleSaveExamInfo} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-[#255456] mb-1">Tên bài thi *</label>
-                    <input
-                      type="text"
-                      required
-                      value={editForm.title}
-                      onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
-                      className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl font-bold outline-none focus:border-[#008B8B]"
-                    />
-                  </div>
+                {editTab === 'questions' && !loadingQuestions && examQuestions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAddBlankQuestionToExam}
+                    className="mb-2 inline-flex items-center gap-1.5 bg-[#008B8B] hover:bg-[#006D5B] text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors"
+                  >
+                    <Plus size={15} /> Thêm Câu Hỏi
+                  </button>
+                )}
+              </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div>
-                      <label className="block text-xs font-bold text-[#255456] mb-1">Môn học</label>
-                      <select
-                        value={editForm.subject_id}
-                        onChange={(e) => setEditForm({ ...editForm, subject_id: e.target.value })}
-                        className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl bg-white"
-                      >
-                        <option value="">-- Chưa chọn --</option>
-                        {subjects.map((s) => (
-                          <option key={s.id} value={s.id}>{s.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-[#255456] mb-1">Thư mục kho đề</label>
-                      <select
-                        value={editForm.folder_id}
-                        onChange={(e) => setEditForm({ ...editForm, folder_id: e.target.value })}
-                        className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl bg-white"
-                      >
-                        <option value="">📂 Chưa phân loại</option>
-                        {examFolders.map((f) => (
-                          <option key={f.id} value={f.id}>📁 {f.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-[#255456] mb-1">Khối lớp</label>
-                      <input
-                        type="text"
-                        value={editForm.grade}
-                        onChange={(e) => setEditForm({ ...editForm, grade: e.target.value })}
-                        className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-[#255456] mb-1">Thời lượng (phút)</label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={editForm.duration}
-                        onChange={(e) => setEditForm({ ...editForm, duration: e.target.value })}
-                        className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Khung cài đặt lịch thi mở/đóng chặt chẽ */}
-                  <div className="bg-[#AFEEEE]/25 border border-[#48D1CC] rounded-2xl p-4 space-y-3">
-                    <h4 className="font-black text-sm text-[#255456] flex items-center gap-2">
-                      <Calendar size={16} className="text-[#008B8B]" /> Lịch hiển thị & Khóa nộp trễ
-                    </h4>
-                    <p className="text-xs text-gray-600">
-                      Học sinh chỉ có thể làm bài và nộp bài trong khoảng thời gian từ <strong>Giờ mở đề</strong> đến <strong>Giờ đóng đề</strong>. Để trống nếu muốn mở tự do.
-                    </p>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-xs font-bold text-[#007575] mb-1">Ngày giờ mở đề (Start time)</label>
-                        <input
-                          type="datetime-local"
-                          value={editForm.start_time}
-                          onChange={(e) => setEditForm({ ...editForm, start_time: e.target.value })}
-                          className="w-full p-2.5 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-red-600 mb-1">Ngày giờ đóng đề / Khóa trễ (End time)</label>
-                        <input
-                          type="datetime-local"
-                          value={editForm.end_time}
-                          onChange={(e) => setEditForm({ ...editForm, end_time: e.target.value })}
-                          className="w-full p-2.5 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-5 pt-2">
-                    <label className="flex items-center gap-2 text-sm font-bold text-[#255456] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editForm.is_public}
-                        onChange={(e) => setEditForm({ ...editForm, is_public: e.target.checked })}
-                        className="w-4 h-4 accent-[#008B8B]"
-                      />
-                      Công khai ở Kho Đề Tự Do
-                    </label>
-                    <label className="flex items-center gap-2 text-sm font-bold text-[#255456] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editForm.is_shuffle_questions}
-                        onChange={(e) => setEditForm({ ...editForm, is_shuffle_questions: e.target.checked })}
-                        className="w-4 h-4 accent-[#008B8B]"
-                      />
-                      Đảo thứ tự câu hỏi
-                    </label>
-                    <label className="flex items-center gap-2 text-sm font-bold text-[#255456] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editForm.is_shuffle_options}
-                        onChange={(e) => setEditForm({ ...editForm, is_shuffle_options: e.target.checked })}
-                        className="w-4 h-4 accent-[#008B8B]"
-                      />
-                      Đảo đáp án
-                    </label>
-                  </div>
-                </form>
-              ) : loadingQuestions ? (
-                <div className="text-center py-12 text-[#008B8B] font-bold">Đang tải danh sách câu hỏi...</div>
-              ) : examQuestions.length > 0 ? (
-                <div className="space-y-4">
-                  <div className="flex justify-between items-center">
-                    <p className="text-xs font-bold text-[#5F9EA0]">Chỉnh sửa trực tiếp nội dung, đáp án và lời giải chi tiết:</p>
+              {/* THANH NHẢY NHANH SỐ CÂU (KHI ĐANG Ở TAB CÂU HỎI) */}
+              {editTab === 'questions' && !loadingQuestions && examQuestions.length > 1 && (
+                <div className="px-5 sm:px-7 py-2.5 bg-white border-b border-[#AFEEEE]/70 flex items-center gap-2 overflow-x-auto custom-scrollbar shrink-0">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-[#5F9EA0] shrink-0 mr-1">
+                    Nhảy nhanh:
+                  </span>
+                  {examQuestions.map((row, idx) => (
                     <button
+                      key={row.id || idx}
                       type="button"
-                      onClick={handleAddBlankQuestionToExam}
-                      className="inline-flex items-center gap-1.5 bg-[#008B8B] hover:bg-[#006D5B] text-white px-3.5 py-2 rounded-xl text-xs font-bold"
+                      onClick={() => scrollToEditQuestion(idx)}
+                      className="px-2.5 py-1 rounded-lg bg-[#F4FAFA] hover:bg-[#008B8B] text-[#007575] hover:text-white border border-[#AFEEEE] text-xs font-black transition-colors shrink-0"
                     >
-                      <Plus size={14} /> Thêm Câu Hỏi
+                      {idx + 1}
                     </button>
-                  </div>
+                  ))}
+                </div>
+              )}
 
-                  {examQuestions.map((row, idx) => {
-                    const q = row.question_bank || {};
-                    return (
-                      <div key={row.id} className="p-4 rounded-2xl bg-[#F4FAFA] border border-[#AFEEEE] space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-black text-[#007575] text-sm">Câu {idx + 1}</span>
-                          <div className="flex items-center gap-2">
-                            <select
-                              value={q.question_type || 'multiple_choice'}
-                              onChange={(e) => handleUpdateQuestionField(idx, 'question_type', e.target.value)}
-                              className="text-xs font-bold px-2.5 py-1.5 rounded-lg border border-[#5F9EA0]/40 bg-white"
-                            >
-                              <option value="multiple_choice">Trắc nghiệm ABCD</option>
-                              <option value="true_false">Đúng / Sai (T,F,T,F)</option>
-                              <option value="fill_blank">Điền đáp án</option>
-                            </select>
+              {/* NỘI DUNG CUỘN BÊN TRONG MODAL */}
+              <div className="flex-1 overflow-y-auto p-5 sm:p-7 custom-scrollbar bg-[#FAFDFD]">
+                {editTab === 'info' ? (
+                  <form
+                    id="edit-exam-info-form"
+                    onSubmit={handleSaveExamInfo}
+                    className="max-w-5xl mx-auto space-y-5"
+                  >
+                    <div className="bg-white p-5 rounded-2xl border border-[#AFEEEE] shadow-xs space-y-4">
+                      <div>
+                        <label className="block text-xs font-black text-[#255456] mb-1.5">
+                          Tên bài thi *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editForm.title}
+                          onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                          className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl font-bold text-base text-[#255456] outline-none focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-[#255456] mb-1.5">Môn học</label>
+                          <select
+                            value={editForm.subject_id}
+                            onChange={(e) => setEditForm({ ...editForm, subject_id: e.target.value })}
+                            className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl bg-white text-sm font-semibold"
+                          >
+                            <option value="">-- Chưa chọn --</option>
+                            {subjects.map((s) => (
+                              <option key={s.id} value={s.id}>{s.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-[#255456] mb-1.5">Thư mục kho đề</label>
+                          <select
+                            value={editForm.folder_id}
+                            onChange={(e) => setEditForm({ ...editForm, folder_id: e.target.value })}
+                            className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl bg-white text-sm font-semibold"
+                          >
+                            <option value="">📂 Chưa phân loại</option>
+                            {examFolders.map((f) => (
+                              <option key={f.id} value={f.id}>📁 {f.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-[#255456] mb-1.5">Khối lớp</label>
+                          <input
+                            type="text"
+                            value={editForm.grade}
+                            onChange={(e) => setEditForm({ ...editForm, grade: e.target.value })}
+                            className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl text-sm font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-[#255456] mb-1.5">Thời lượng (phút)</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={editForm.duration}
+                            onChange={(e) => setEditForm({ ...editForm, duration: e.target.value })}
+                            className="w-full p-3 border border-[#5F9EA0]/40 rounded-xl font-black text-sm text-[#007575]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Khung cài đặt lịch thi mở/đóng chặt chẽ */}
+                    <div className="bg-[#AFEEEE]/25 border border-[#48D1CC] rounded-2xl p-5 space-y-3">
+                      <h4 className="font-black text-sm text-[#255456] flex items-center gap-2">
+                        <Calendar size={16} className="text-[#008B8B]" /> Lịch hiển thị &amp; Khóa nộp trễ
+                      </h4>
+                      <p className="text-xs text-gray-600">
+                        Học sinh chỉ có thể làm bài và nộp bài trong khoảng thời gian từ <strong>Giờ mở đề</strong> đến <strong>Giờ đóng đề</strong>. Để trống nếu muốn mở tự do.
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-bold text-[#007575] mb-1.5">Ngày giờ mở đề (Start time)</label>
+                          <input
+                            type="datetime-local"
+                            value={editForm.start_time}
+                            onChange={(e) => setEditForm({ ...editForm, start_time: e.target.value })}
+                            className="w-full p-3 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-red-600 mb-1.5">Ngày giờ đóng đề / Khóa trễ (End time)</label>
+                          <input
+                            type="datetime-local"
+                            value={editForm.end_time}
+                            onChange={(e) => setEditForm({ ...editForm, end_time: e.target.value })}
+                            className="w-full p-3 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Khung cài đặt 3 tùy chọn xem đáp án cho học sinh */}
+                    <div className="bg-white border border-[#20B2AA]/50 rounded-2xl p-5 space-y-3 shadow-xs">
+                      <h4 className="font-black text-sm text-[#255456] flex items-center gap-2">
+                        <Eye size={16} className="text-[#008B8B]" /> Quyền xem đáp án &amp; lời giải cho học sinh
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {[
+                          {
+                            value: ANSWER_VIEW_MODES.IMMEDIATE,
+                            title: 'Xem ngay sau khi làm bài',
+                            desc: 'Nộp bài xong thấy ngay điểm, đáp án đúng & lời giải.',
+                          },
+                          {
+                            value: ANSWER_VIEW_MODES.AFTER_CLASS_DONE,
+                            title: 'Xem sau khi cả lớp làm xong',
+                            desc: 'Khóa đáp án cho đến khi 100% học sinh trong lớp nộp xong.',
+                          },
+                          {
+                            value: ANSWER_VIEW_MODES.MIN_SCORE,
+                            title: 'Đạt điểm tối thiểu mới xem',
+                            desc: 'Chỉ mở khóa đáp án nếu học sinh đạt từ mức điểm quy định trở lên.',
+                          },
+                        ].map((opt) => {
+                          const active = editForm.answer_view_mode === opt.value;
+                          return (
                             <button
+                              key={opt.value}
                               type="button"
-                              onClick={() => handleRemoveQuestionFromExam(row)}
-                              className="p-1.5 bg-red-50 text-red-500 rounded-lg hover:bg-red-500 hover:text-white"
+                              onClick={() => setEditForm({ ...editForm, answer_view_mode: opt.value })}
+                              className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                                active
+                                  ? 'bg-[#AFEEEE]/35 border-[#008B8B] shadow-xs'
+                                  : 'bg-[#FAFDFD] border-gray-200 hover:border-[#48D1CC]'
+                              }`}
                             >
-                              <Trash2 size={14} />
+                              <div className="font-black text-xs text-[#255456]">{opt.title}</div>
+                              <div className="text-[11px] text-gray-500 mt-1 leading-snug">{opt.desc}</div>
                             </button>
+                          );
+                        })}
+                      </div>
+
+                      {editForm.answer_view_mode === ANSWER_VIEW_MODES.MIN_SCORE && (
+                        <div className="flex flex-wrap items-center gap-3 bg-[#F4FAFA] border border-[#48D1CC] rounded-xl px-4 py-3">
+                          <label className="text-xs font-black text-[#007575]">
+                            Điểm tối thiểu để được phép xem đáp án (thang 10):
+                          </label>
+                          <div className="inline-flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              max="10"
+                              step="0.5"
+                              value={editForm.answer_min_score}
+                              onChange={(e) =>
+                                setEditForm({ ...editForm, answer_min_score: e.target.value })
+                              }
+                              className="w-20 px-2.5 py-1.5 bg-white border border-[#008B8B]/50 rounded-lg text-center font-black text-sm text-[#006D5B] outline-none"
+                            />
+                            <span className="text-xs font-bold text-[#5F9EA0]">/ 10 điểm</span>
                           </div>
                         </div>
+                      )}
+                    </div>
 
-                        <textarea
-                          rows="2"
-                          value={q.content || ''}
-                          onChange={(e) => handleUpdateQuestionField(idx, 'content', e.target.value)}
-                          className="w-full p-2.5 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm outline-none focus:border-[#008B8B]"
-                          placeholder="Nội dung câu hỏi..."
+                    <div className="bg-white border border-[#AFEEEE] rounded-2xl p-5 flex flex-wrap gap-6 shadow-xs">
+                      <label className="flex items-center gap-2.5 text-sm font-bold text-[#255456] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editForm.is_public}
+                          onChange={(e) => setEditForm({ ...editForm, is_public: e.target.checked })}
+                          className="w-4 h-4 accent-[#008B8B]"
                         />
-
-                        {(q.content || q.image_url) && (
-                          <div className="p-3 bg-white rounded-xl border border-[#AFEEEE]/80 space-y-2">
-                            <div className="text-[10px] font-black uppercase tracking-wider text-[#5F9EA0]">
-                              Xem trước hiển thị toán học
+                        Công khai ở Kho Đề Tự Do
+                      </label>
+                      <label className="flex items-center gap-2.5 text-sm font-bold text-[#255456] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editForm.is_shuffle_questions}
+                          onChange={(e) => setEditForm({ ...editForm, is_shuffle_questions: e.target.checked })}
+                          className="w-4 h-4 accent-[#008B8B]"
+                        />
+                        Trộn ngẫu nhiên câu hỏi (Random)
+                      </label>
+                      <label className="flex items-center gap-2.5 text-sm font-bold text-[#255456] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editForm.is_shuffle_options}
+                          onChange={(e) => setEditForm({ ...editForm, is_shuffle_options: e.target.checked })}
+                          className="w-4 h-4 accent-[#008B8B]"
+                        />
+                        Trộn đáp án ABCD &amp; 4 ý Đúng/Sai (Random)
+                      </label>
+                    </div>
+                  </form>
+                ) : loadingQuestions ? (
+                  <div className="text-center py-16 text-[#008B8B] font-bold text-base">
+                    Đang tải danh sách câu hỏi...
+                  </div>
+                ) : examQuestions.length > 0 ? (
+                  <div className="space-y-5">
+                    {examQuestions.map((row, idx) => {
+                      const q = row.question_bank || {};
+                      return (
+                        <div
+                          id={`edit-exam-q-${idx}`}
+                          key={row.id}
+                          className="p-4 sm:p-5 rounded-2xl bg-white border border-[#AFEEEE] shadow-xs space-y-4 scroll-mt-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#AFEEEE]/60">
+                            <div className="flex items-center gap-2.5">
+                              <span className="inline-flex items-center justify-center px-3 py-1 rounded-xl bg-[#008B8B] text-white font-black text-sm">
+                                Câu {idx + 1}
+                              </span>
+                              <span className="text-xs font-semibold text-[#5F9EA0]">
+                                Chỉnh sửa trực tiếp bên trái — xem trước công thức toán bên phải
+                              </span>
                             </div>
-                            {q.content && (
-                              <div className="text-sm font-medium text-[#255456] overflow-x-auto">
-                                <SafeLatex>{q.content}</SafeLatex>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={q.question_type || 'multiple_choice'}
+                                onChange={(e) => handleUpdateQuestionField(idx, 'question_type', e.target.value)}
+                                className="text-xs font-bold px-3 py-1.5 rounded-xl border border-[#5F9EA0]/40 bg-[#F4FAFA] text-[#255456] outline-none focus:border-[#008B8B]"
+                              >
+                                <option value="multiple_choice">Trắc nghiệm ABCD</option>
+                                <option value="true_false">Đúng / Sai (T,F,T,F)</option>
+                                <option value="fill_blank">Điền đáp án</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveQuestionFromExam(row)}
+                                className="p-2 bg-red-50 text-red-500 rounded-xl hover:bg-red-500 hover:text-white transition-colors"
+                                title="Xóa câu hỏi này khỏi đề"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* BỐ CỤC 2 CỘT RỘNG RÃI: TRÁI NHẬP LIỆU - PHẢI XEM TRƯỚC KATEX */}
+                          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                            {/* CỘT TRÁI: Ô CHỈNH SỬA */}
+                            <div className="xl:col-span-7 space-y-3">
+                              <div>
+                                <label className="block text-[11px] font-black uppercase tracking-wider text-[#5F9EA0] mb-1">
+                                  Nội dung câu hỏi (hỗ trợ LaTeX $...$)
+                                </label>
+                                <textarea
+                                  rows="3"
+                                  value={q.content || ''}
+                                  onChange={(e) => handleUpdateQuestionField(idx, 'content', e.target.value)}
+                                  className="w-full p-3 bg-[#FAFDFD] border border-[#5F9EA0]/40 rounded-xl text-sm text-[#255456] outline-none focus:bg-white focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE]"
+                                  placeholder="Nội dung câu hỏi..."
+                                />
                               </div>
-                            )}
-                            {q.image_url && (
-                              <img
-                                src={q.image_url}
-                                alt={`Ảnh câu ${idx + 1}`}
-                                className="max-h-44 rounded-lg border border-[#AFEEEE] object-contain"
-                              />
-                            )}
-                            {q.question_type !== 'fill_blank' && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 text-xs text-[#255456]">
-                                {['a', 'b', 'c', 'd'].map(
-                                  (opt) =>
-                                    q[`opt_${opt}`] && (
-                                      <div
-                                        key={opt}
-                                        className="px-2.5 py-1.5 rounded-lg bg-[#F4FAFA] border border-gray-100 overflow-x-auto"
-                                      >
-                                        <span className="font-bold text-[#008B8B] mr-1">
-                                          {opt.toUpperCase()}.
-                                        </span>
-                                        <SafeLatex>{q[`opt_${opt}`]}</SafeLatex>
-                                      </div>
-                                    )
+
+                              {q.question_type !== 'fill_blank' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  {['a', 'b', 'c', 'd'].map((opt) => (
+                                    <div key={opt} className="relative">
+                                      <span className="absolute left-3 top-2.5 text-xs font-black text-[#008B8B]">
+                                        {opt.toUpperCase()}.
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={q[`opt_${opt}`] || ''}
+                                        onChange={(e) => handleUpdateQuestionField(idx, `opt_${opt}`, e.target.value)}
+                                        placeholder={`Đáp án ${opt.toUpperCase()}`}
+                                        className="w-full pl-8 pr-3 py-2 bg-[#FAFDFD] border border-[#5F9EA0]/35 rounded-xl text-sm text-[#255456] outline-none focus:bg-white focus:border-[#008B8B]"
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-[11px] font-black uppercase tracking-wider text-[#007575] mb-1">
+                                    Đáp án đúng
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={q.correct_opt || ''}
+                                    onChange={(e) => handleUpdateQuestionField(idx, 'correct_opt', e.target.value)}
+                                    placeholder="VD: A hoặc T,F,T,F hoặc 3.5"
+                                    className="w-full p-2.5 bg-[#7FFFD4]/20 border border-[#20B2AA]/60 rounded-xl text-sm font-black text-[#006D5B] outline-none focus:border-[#008B8B]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-black uppercase tracking-wider text-[#5F9EA0] mb-1">
+                                    Lời giải chi tiết
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={q.explanation || ''}
+                                    onChange={(e) => handleUpdateQuestionField(idx, 'explanation', e.target.value)}
+                                    placeholder="Hiển thị sau khi học sinh nộp bài..."
+                                    className="w-full p-2.5 bg-[#FAFDFD] border border-[#5F9EA0]/35 rounded-xl text-sm text-[#255456] outline-none focus:bg-white focus:border-[#008B8B]"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* CỘT PHẢI: XEM TRƯỚC HIỂN THỊ TOÁN HỌC TRỰC TIẾP */}
+                            <div className="xl:col-span-5 p-4 bg-[#F4FAFA] rounded-2xl border border-[#AFEEEE] space-y-2.5">
+                              <div className="text-[11px] font-black uppercase tracking-wider text-[#008B8B] flex items-center justify-between">
+                                <span>Xem trước hiển thị toán học</span>
+                                {q.correct_opt && (
+                                  <span className="bg-[#7FFFD4]/45 text-[#006D5B] px-2 py-0.5 rounded-md font-black">
+                                    Đáp án: {q.correct_opt}
+                                  </span>
                                 )}
                               </div>
-                            )}
+                              {q.content || q.image_url ? (
+                                <div className="bg-white p-3 rounded-xl border border-[#AFEEEE]/70">
+                                  <QuestionContentWithImage
+                                    content={q.content}
+                                    imageUrl={q.image_url}
+                                    imageAlt={`Ảnh câu ${idx + 1}`}
+                                    contentClassName="text-sm leading-relaxed font-medium text-[#255456] overflow-x-auto"
+                                    imageWrapperClassName="my-2 flex justify-center"
+                                    imgClassName="max-h-52 rounded-lg border border-[#AFEEEE]/80 object-contain"
+                                  />
+                                </div>
+                              ) : (
+                                <p className="text-xs text-gray-400 italic">Nhập nội dung câu hỏi để xem trước...</p>
+                              )}
+                              {q.question_type !== 'fill_blank' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5 text-xs text-[#255456]">
+                                  {['a', 'b', 'c', 'd'].map(
+                                    (opt) =>
+                                      q[`opt_${opt}`] && (
+                                        <div
+                                          key={opt}
+                                          className="px-3 py-2 rounded-xl bg-white border border-[#AFEEEE]/60 overflow-x-auto"
+                                        >
+                                          <span className="font-black text-[#008B8B] mr-1.5">
+                                            {opt.toUpperCase()}.
+                                          </span>
+                                          <SafeLatex>{q[`opt_${opt}`]}</SafeLatex>
+                                        </div>
+                                      )
+                                  )}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        )}
-
-                        {q.question_type !== 'fill_blank' && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {['a', 'b', 'c', 'd'].map((opt) => (
-                              <input
-                                key={opt}
-                                type="text"
-                                value={q[`opt_${opt}`] || ''}
-                                onChange={(e) => handleUpdateQuestionField(idx, `opt_${opt}`, e.target.value)}
-                                placeholder={`Đáp án ${opt.toUpperCase()}`}
-                                className="p-2 bg-white border border-[#5F9EA0]/35 rounded-lg text-xs"
-                              />
-                            ))}
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            value={q.correct_opt || ''}
-                            onChange={(e) => handleUpdateQuestionField(idx, 'correct_opt', e.target.value)}
-                            placeholder="Đáp án đúng (VD: A hoặc T,F,T,F hoặc 3.5)"
-                            className="p-2 bg-[#7FFFD4]/20 border border-[#20B2AA]/50 rounded-lg text-xs font-bold text-[#006D5B]"
-                          />
-                          <input
-                            type="text"
-                            value={q.explanation || ''}
-                            onChange={(e) => handleUpdateQuestionField(idx, 'explanation', e.target.value)}
-                            placeholder="Lời giải chi tiết (hiển thị sau khi học sinh nộp bài)..."
-                            className="p-2 bg-white border border-[#5F9EA0]/35 rounded-lg text-xs"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                /* Chỉnh bảng đáp án đề PDF */
-                <div className="space-y-4">
-                  <p className="text-xs font-bold text-[#5F9EA0]">
-                    Đề thi dạng PDF ({editingExam.total_questions} câu) — Chỉnh trực tiếp bảng đáp án chấm tự động:
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                    {Array.from({ length: editingExam.total_questions || 0 }, (_, i) => i + 1).map((qNum) => {
-                      const qType = pdfAnswerKey.types?.[qNum] || 'multiple_choice';
-                      return (
-                        <div key={qNum} className="p-3 rounded-xl bg-[#F4FAFA] border border-[#AFEEEE] space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="font-black text-xs text-[#007575]">Câu {qNum}</span>
-                            <select
-                              value={qType}
-                              onChange={(e) =>
-                                setPdfAnswerKey((prev) => ({
-                                  ...prev,
-                                  types: { ...prev.types, [qNum]: e.target.value },
-                                }))
-                              }
-                              className="text-[11px] font-bold px-2 py-0.5 rounded border bg-white"
-                            >
-                              <option value="multiple_choice">ABCD</option>
-                              <option value="true_false">Đ/S</option>
-                              <option value="fill_blank">Điền</option>
-                            </select>
-                          </div>
-                          <input
-                            type="text"
-                            value={pdfAnswerKey.answers?.[qNum] || ''}
-                            onChange={(e) =>
-                              setPdfAnswerKey((prev) => ({
-                                ...prev,
-                                answers: { ...prev.answers, [qNum]: e.target.value },
-                              }))
-                            }
-                            placeholder={qType === 'true_false' ? 'VD: T,F,T,F' : qType === 'fill_blank' ? 'Đáp án số/chữ' : 'A / B / C / D'}
-                            className="w-full px-2.5 py-1.5 bg-white border border-[#5F9EA0]/40 rounded-lg text-xs font-bold text-[#255456]"
-                          />
                         </div>
                       );
                     })}
                   </div>
-                </div>
-              )}
-            </div>
+                ) : (
+                  /* Chỉnh bảng đáp án đề PDF */
+                  <div className="max-w-5xl mx-auto space-y-4">
+                    <p className="text-sm font-bold text-[#5F9EA0]">
+                      Đề thi dạng PDF ({editingExam.total_questions} câu) — Chỉnh trực tiếp bảng đáp án chấm tự động:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                      {Array.from({ length: editingExam.total_questions || 0 }, (_, i) => i + 1).map((qNum) => {
+                        const qType = pdfAnswerKey.types?.[qNum] || 'multiple_choice';
+                        return (
+                          <div key={qNum} className="p-3.5 rounded-xl bg-white border border-[#AFEEEE] space-y-2 shadow-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-black text-xs text-[#007575]">Câu {qNum}</span>
+                              <select
+                                value={qType}
+                                onChange={(e) =>
+                                  setPdfAnswerKey((prev) => ({
+                                    ...prev,
+                                    types: { ...prev.types, [qNum]: e.target.value },
+                                  }))
+                                }
+                                className="text-[11px] font-bold px-2 py-0.5 rounded-lg border border-[#5F9EA0]/35 bg-[#F4FAFA]"
+                              >
+                                <option value="multiple_choice">ABCD</option>
+                                <option value="true_false">Đ/S</option>
+                                <option value="fill_blank">Điền</option>
+                              </select>
+                            </div>
+                            <input
+                              type="text"
+                              value={pdfAnswerKey.answers?.[qNum] || ''}
+                              onChange={(e) =>
+                                setPdfAnswerKey((prev) => ({
+                                  ...prev,
+                                  answers: { ...prev.answers, [qNum]: e.target.value },
+                                }))
+                              }
+                              placeholder={qType === 'true_false' ? 'VD: T,F,T,F' : qType === 'fill_blank' ? 'Đáp án số/chữ' : 'A / B / C / D'}
+                              className="w-full px-3 py-2 bg-[#FAFDFD] border border-[#5F9EA0]/40 rounded-lg text-xs font-bold text-[#255456] outline-none focus:border-[#008B8B]"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
 
-            <div className="px-6 py-4 bg-[#F4FAFA] border-t border-[#AFEEEE] flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setEditingExam(null)}
-                className="px-5 py-2.5 rounded-xl border border-[#5F9EA0]/40 bg-white text-[#255456] font-bold text-sm"
-              >
-                Đóng
-              </button>
-              {editTab === 'info' ? (
-                <button
-                  type="submit"
-                  form="edit-exam-info-form"
-                  disabled={savingEdit}
-                  className="px-6 py-2.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white font-bold text-sm flex items-center gap-2"
-                >
-                  <Save size={16} /> {savingEdit ? 'Đang lưu...' : 'Lưu Cài Đặt & Lịch Thi'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSaveQuestionsChanges}
-                  disabled={savingEdit}
-                  className="px-6 py-2.5 rounded-xl bg-[#006D5B] hover:bg-[#255456] text-white font-bold text-sm flex items-center gap-2"
-                >
-                  <Save size={16} /> {savingEdit ? 'Đang lưu...' : 'Lưu Câu Hỏi & Đáp Án'}
-                </button>
-              )}
+              {/* FOOTER CỐ ĐỊNH DƯỚI CÙNG MODAL */}
+              <div className="px-5 sm:px-7 py-4 bg-white border-t border-[#AFEEEE] flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <p className="text-xs font-semibold text-[#5F9EA0] hidden sm:block">
+                  Nhấn <kbd className="px-1.5 py-0.5 rounded bg-[#F4FAFA] border border-[#AFEEEE] text-[#007575] font-mono text-[11px]">Esc</kbd> hoặc bấm ra ngoài để đóng nhanh.
+                </p>
+                <div className="flex items-center gap-3 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setEditingExam(null)}
+                    className="px-5 py-2.5 rounded-xl border border-[#5F9EA0]/40 bg-white hover:bg-[#F4FAFA] text-[#255456] font-bold text-sm transition-colors"
+                  >
+                    Đóng
+                  </button>
+                  {editTab === 'info' ? (
+                    <button
+                      type="submit"
+                      form="edit-exam-info-form"
+                      disabled={savingEdit}
+                      className="px-6 py-2.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white font-bold text-sm flex items-center gap-2 shadow-sm transition-colors disabled:opacity-60"
+                    >
+                      <Save size={16} /> {savingEdit ? 'Đang lưu...' : 'Lưu Cài Đặt & Lịch Thi'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSaveQuestionsChanges}
+                      disabled={savingEdit}
+                      className="px-6 py-2.5 rounded-xl bg-[#006D5B] hover:bg-[#255456] text-white font-bold text-sm flex items-center gap-2 shadow-sm transition-colors disabled:opacity-60"
+                    >
+                      <Save size={16} /> {savingEdit ? 'Đang lưu...' : 'Lưu Câu Hỏi & Đáp Án'}
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* MODAL XEM THỬ ĐỀ THI VỚI CÔNG THỨC TOÁN KATEX */}
       {previewExam && (

@@ -1,8 +1,56 @@
-import React, { useState, useRef, useEffect, Component } from 'react';
-import { UploadCloud, FileText, Save, Globe, Lock, Image as ImageIcon, X, CheckCircle, Clock, BookOpen, Settings, AlertCircle, Upload, Zap, Sparkles, ChevronsRight, ChevronsLeft } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  UploadCloud,
+  FileText,
+  Save,
+  Globe,
+  Lock,
+  Image as ImageIcon,
+  X,
+  CheckCircle,
+  Clock,
+  BookOpen,
+  Settings,
+  AlertCircle,
+  Upload,
+  Zap,
+  Sparkles,
+  ChevronsRight,
+  ChevronsLeft,
+  ArrowLeft,
+  WifiOff,
+  Wifi,
+  HardDrive,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import { notifyStudentsForNewContent } from '../utils/notifications';
+import {
+  renderLatexTableToPng,
+  combinePngDataUrlsSmartly,
+} from '../utils/latexTableToImage';
+import {
+  renderSingleTikzRobust,
+  runWithControlledConcurrency,
+} from '../utils/tikzRenderer';
+import {
+  ANSWER_VIEW_MODES,
+  attachPolicyToAnswerKey,
+  saveLocalExamAnswerPolicy,
+} from '../utils/answerPolicy';
+import { parseTexExBlocks } from '../utils/latexTexParser';
+import {
+  saveSmartUploadDraft,
+  loadSmartUploadDraft,
+  clearSmartUploadDraft,
+  readFileAsDataUrl,
+} from '../utils/smartUploadDraftStore';
+import {
+  mapWithConcurrency,
+  uploadQuestionImageToStorage,
+} from '../utils/examImageUpload';
+import SafeLatex from './SafeLatex';
+import QuestionContentWithImage from '../components/QuestionContentWithImage';
 import * as mammoth from 'mammoth';
 import 'katex/dist/katex.min.css';
 import katex from 'katex';
@@ -17,91 +65,6 @@ import 'prismjs/themes/prism.css';
 // 🔥 BÍ KÍP TRỊ LỖI OBJECT CỦA VITE:
 const Editor = CodeEditor.default || CodeEditor; 
 // ====================================
-
-// =========================================================================
-// 🛡️ LỚP BẢO VỆ CÔNG THỨC TOÁN (ERROR BOUNDARY)
-// =========================================================================
-class SafeLatex extends Component {
-  constructor(props) {
-    super(props);
-    this.state = { hasError: false };
-  }
-
-  // THÊM ĐOẠN NÀY ĐỂ CHỐNG LAG (NÓ SẼ CHẶN RENDER LẠI NẾU NỘI DUNG KHÔNG ĐỔI)
-  shouldComponentUpdate(nextProps, nextState) {
-    if (this.state.hasError !== nextState.hasError) return true;
-    return nextProps.children !== this.props.children;
-  }
-
-  static getDerivedStateFromError(error) {
-    return { hasError: true };
-  }
-
-renderMath(text) {
-    let processText = text;
-    if (typeof processText === 'string') {
-      // 1. DỊCH LỆNH LATEX ĐẶC THÙ VN
-      processText = processText.replace(/\\begin\{eqnarray\*\}?/g, '\\begin{aligned}').replace(/\\end\{eqnarray\*\}?/g, '\\end{aligned}');
-      processText = processText.replace(/\\begin\{eqnarray\}?/g, '\\begin{aligned}').replace(/\\end\{eqnarray\}?/g, '\\end{aligned}');
-      processText = processText.replace(/\\begin\{itemchoice\}?/g, '<div class="pl-4 mt-2">').replace(/\\end\{itemchoice\}?/g, '</div>');
-      processText = processText.replace(/\\begin\{itemize\}?/g, '<div class="pl-4 mt-2">').replace(/\\end\{itemize\}?/g, '</div>');
-      processText = processText.replace(/\\itemch/g, '<br/><span class="text-[#008B8B] font-bold">•</span> ');
-      processText = processText.replace(/\\item/g, '<br/><span class="text-[#008B8B] font-bold">•</span> ');
-
-      // 🔥 BÍ KÍP MỚI: TỰ ĐỘNG VÁ LỖI PHÂN SỐ BỊ RỤNG NGOẶC CỦA GIÁO VIÊN
-      const fixDfrac = (str) => {
-          // Vá lỗi 1: \dfrac{Tử Mẫu} -> \dfrac{Tử}{Mẫu}
-          let res = str.replace(/\\dfrac\s*\{((?:[^{}]|\{[^{}]*\})+?)\s+([^\s{}]+)\}/g, '\\dfrac{$1}{$2}');
-          // Vá lỗi 2: \dfrac Tử Mẫu (Rụng hết cả 2 ngoặc ngoài) -> \dfrac{Tử}{Mẫu}
-          res = res.replace(/\\dfrac\s+(\\[a-zA-Z]+\{[^{}]*\}|[a-zA-Z0-9\-\.\^]+)\s+([a-zA-Z0-9\-\.\^]+)/g, '\\dfrac{$1}{$2}');
-          return res;
-      };
-      
-      // Chạy qua 2 lần để vá luôn cả phân số lồng nhau
-      processText = fixDfrac(processText);
-      processText = fixDfrac(processText);
-
-      // Ép các cú pháp \[ \] và \( \) về chuẩn $$ và $ của KaTeX
-      processText = processText.replace(/\\\[([\s\S]*?)\\\]/g, '$$$$$1$$$$');
-      processText = processText.replace(/\\\(([\s\S]*?)\\\)/g, '$$$1$$');
-    } else {
-      return processText;
-    }
-
-    const parts = processText.split(/(\$\$[\s\S]*?\$\$|\$[\s\S]*?\$)/g);
-    
-    return parts.map((part, index) => {
-      try {
-        if (part.startsWith('$$') && part.endsWith('$$')) {
-          const math = part.slice(2, -2);
-          const html = katex.renderToString(math, { 
-            displayMode: true, throwOnError: false, 
-            macros: {"\\heva": "\\begin{cases} #1 \\end{cases}", "\\hoac": "\\left[\\begin{matrix} #1 \\end{matrix}\\right."} 
-          });
-          return <span key={index} dangerouslySetInnerHTML={{ __html: html }} />;
-        } else if (part.startsWith('$') && part.endsWith('$')) {
-          const math = part.slice(1, -1);
-          const html = katex.renderToString(math, { 
-            displayMode: false, throwOnError: false, 
-            macros: {"\\heva": "\\begin{cases} #1 \\end{cases}", "\\hoac": "\\left[\\begin{matrix} #1 \\end{matrix}\\right."} 
-          });
-          return <span key={index} dangerouslySetInnerHTML={{ __html: html }} />;
-        } else {
-          return <span key={index} dangerouslySetInnerHTML={{ __html: part }} />;
-        }
-      } catch (e) {
-        return <span key={index} className="text-red-500 font-bold bg-red-50 px-1 rounded">{part}</span>;
-      }
-    });
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return <span className="text-red-500 bg-red-50 px-2 py-1 rounded text-sm shadow-sm">⚠️ Lỗi hiển thị Toán</span>;
-    }
-    return <span className="latex-container">{this.renderMath(this.props.children)}</span>;
-  }
-}
 
 
 const parseWordHTMLToQuestions = (htmlString) => {
@@ -328,14 +291,163 @@ const SmartUpload = () => {
   const [isExtracting, setIsExtracting] = useState(false); 
 
   // --- STATE CHO CHẾ ĐỘ SPLIT VIEW (TEX) ---
+  const CODE_LINE_HEIGHT = 22;
   const [rawTexCode, setRawTexCode] = useState(''); // Lưu code TeX thô để edit
   const [isScanningTikz, setIsScanningTikz] = useState(false); // Trạng thái chờ quét ảnh TikZ
-  const [activeLine, setActiveLine] = useState(null); // BIẾN MỚI: LƯU DÒNG ĐANG ĐƯỢC CHỌN ĐỂ HIỆN MŨI TÊN
-  const [scanProgress, setScanProgress] = useState({ current: 0, total: 0 });
+  const [rescanningIndex, setRescanningIndex] = useState(null);
+  const [activeLine, setActiveLine] = useState(null); // Dòng đang trỏ trong khung code
+  const [activeQuestionIndex, setActiveQuestionIndex] = useState(null);
+  const [activeCodeRange, setActiveCodeRange] = useState(null); // { startLine, endLine, focusLine }
+  const [editorScope, setEditorScope] = useState('full'); // 'full' (toàn file) | 'single' (chỉ câu đang chọn)
+  const [scanProgress, setScanProgress] = useState({ current: 0, total: 0, phase: '' });
   const [scanSummary, setScanSummary] = useState(null);
-  const lineNumbersRef = useRef(null); // <-- THÊM DÒNG NÀY ĐỂ LÀM SỐ DÒNG AZOTA
+  const lineNumbersRef = useRef(null);
+  const editorScrollRef = useRef(null);
+  const scanRunIdRef = useRef(0); // Hủy ngay luồng quét TikZ cũ khi bấm Quay lại / Dừng quét
 
-  const buildScanSummary = (questionsList, tikzStats = null) => {
+  // --- STATE LƯU NHÁP NGOẠI TUYẾN & TRẠNG THÁI MẠNG ---
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [justReconnected, setJustReconnected] = useState(false);
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState(null);
+  const [draftRestoredAt, setDraftRestoredAt] = useState(null);
+  const [offlineSaveMessage, setOfflineSaveMessage] = useState('');
+  const [fileName, setFileName] = useState('');
+  const draftSaveTimerRef = useRef(null);
+
+  // Định vị CHÍNH XÁC dòng bắt đầu, dòng kết thúc và dòng TikZ/Bảng của câu thứ qIndex trong rawTexCode hiện tại
+  const locateQuestionInTex = (texStr, qIndex) => {
+    if (!texStr || qIndex === null || qIndex === undefined || qIndex < 0) return null;
+    const normalized = texStr.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    const exRegex = /\\begin\s*\{ex\}[\s\S]*?\\end\s*\{ex\}/g;
+    const matches = Array.from(normalized.matchAll(exRegex));
+    let startChar = -1;
+    let endChar = -1;
+    let blockText = '';
+
+    if (matches[qIndex]) {
+      startChar = matches[qIndex].index;
+      blockText = matches[qIndex][0];
+      endChar = startChar + blockText.length;
+    } else {
+      // Fallback nếu file dùng "Câu 1." thay vì \begin{ex}
+      const qRegex = /(?:^|\n)\s*(?:Câu|Bài|Question)\s*\d+\s*[.:\-)]/gi;
+      const qMatches = Array.from(normalized.matchAll(qRegex));
+      if (qMatches[qIndex]) {
+        const rawIdx = qMatches[qIndex].index;
+        startChar = normalized[rawIdx] === '\n' ? rawIdx + 1 : rawIdx;
+        endChar = qMatches[qIndex + 1] ? qMatches[qIndex + 1].index : normalized.length;
+        blockText = normalized.slice(startChar, endChar);
+      }
+    }
+
+    if (startChar === -1) return null;
+
+    const startLine = normalized.slice(0, startChar).split('\n').length - 1;
+    const endLine = normalized.slice(0, Math.max(startChar, endChar - 1)).split('\n').length - 1;
+
+    // Tìm dòng bắt đầu của code TikZ hoặc Bảng biểu (ưu tiên phần đề trước \loigiai)
+    const stemPart = blockText.split(/\\loigiai\b|\\begin\s*\{loigiai\}/)[0] || blockText;
+    const mediaMatch = stemPart.match(/\\begin\s*\{(?:tikzpicture|tabularx?|longtable)\}/);
+    let mediaLine = null;
+    let mediaChar = null;
+    if (mediaMatch && typeof mediaMatch.index === 'number') {
+      mediaChar = startChar + mediaMatch.index;
+      mediaLine = normalized.slice(0, mediaChar).split('\n').length - 1;
+    }
+
+    return { startLine, endLine, startChar, endChar, blockText, mediaLine, mediaChar };
+  };
+
+  // Nhảy chuẩn xác 100% tới dòng code của câu hỏi (khóa cuộn sau khi focus để trình duyệt không kéo lệch)
+  const jumpToQuestionInCode = (qIndex, target = 'question', nextScope = null) => {
+    if (fileType !== 'tex') return;
+    const normalizedTex = rawTexCode.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const loc = locateQuestionInTex(normalizedTex, qIndex);
+    const fallbackLine = parsedQuestions[qIndex]?.lineIndex ?? 0;
+
+    const focusLine = loc
+      ? target === 'media' && loc.mediaLine !== null
+        ? loc.mediaLine
+        : loc.startLine
+      : fallbackLine;
+
+    const focusChar = loc
+      ? target === 'media' && loc.mediaChar !== null
+        ? loc.mediaChar
+        : loc.startChar
+      : 0;
+
+    const effectiveScope = nextScope || editorScope;
+    if (nextScope) setEditorScope(nextScope);
+    setActiveQuestionIndex(qIndex);
+    setActiveLine(focusLine);
+    setActiveCodeRange(
+      loc
+        ? { startLine: loc.startLine, endLine: loc.endLine, focusLine }
+        : { startLine: fallbackLine, endLine: fallbackLine, focusLine }
+    );
+
+    // Chờ React render xong rồi mới đặt vị trí cuộn chuẩn xác từng pixel (chống browser focus-scroll ghi đè)
+    window.requestAnimationFrame(() => {
+      const relativeLine =
+        effectiveScope === 'single' && loc
+          ? Math.max(0, focusLine - loc.startLine)
+          : focusLine;
+      const relativeChar =
+        effectiveScope === 'single' && loc
+          ? Math.max(0, focusChar - loc.startChar)
+          : focusChar;
+
+      const targetTop = Math.max(0, relativeLine * CODE_LINE_HEIGHT - CODE_LINE_HEIGHT * 2);
+
+      if (editorScrollRef.current) {
+        const textarea = editorScrollRef.current.querySelector('textarea');
+        if (textarea && typeof relativeChar === 'number') {
+          try {
+            textarea.focus({ preventScroll: true });
+            textarea.setSelectionRange(relativeChar, relativeChar);
+          } catch {
+            // ignore
+          }
+        }
+        // Đặt scrollTop NGAY SAU setSelectionRange + khóa lại ở frame kế tiếp để không bao giờ bị lệch 1px
+        editorScrollRef.current.scrollTop = targetTop;
+        editorScrollRef.current.scrollLeft = 0;
+        if (lineNumbersRef.current) {
+          lineNumbersRef.current.scrollTop = targetTop;
+        }
+        window.requestAnimationFrame(() => {
+          if (editorScrollRef.current) {
+            editorScrollRef.current.scrollTop = targetTop;
+          }
+          if (lineNumbersRef.current) {
+            lineNumbersRef.current.scrollTop = targetTop;
+          }
+        });
+      }
+    });
+  };
+
+  // Cập nhật code khi giáo viên đang ở chế độ "Tách riêng 1 câu" (tự ghép ngược vào đúng vị trí trong rawTexCode)
+  const handleSingleQuestionCodeChange = (newBlockText) => {
+    if (activeQuestionIndex === null) return;
+    const normalized = rawTexCode.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const loc = locateQuestionInTex(normalized, activeQuestionIndex);
+    if (!loc) return;
+    const updatedFull =
+      normalized.slice(0, loc.startChar) + newBlockText + normalized.slice(loc.endChar);
+    setRawTexCode(updatedFull);
+    const newLineCount = newBlockText.split('\n').length;
+    setActiveCodeRange({
+      startLine: loc.startLine,
+      endLine: loc.startLine + Math.max(0, newLineCount - 1),
+      focusLine: loc.startLine,
+    });
+  };
+
+  const buildScanSummary = (questionsList, scanStats = null) => {
     const list = Array.isArray(questionsList) ? questionsList : [];
     const total = list.length;
     const mcq = list.filter((q) => q.type === 'multiple_choice').length;
@@ -346,6 +458,7 @@ const SmartUpload = () => {
     const imageQuestionNums = [];
     const tikzQuestionNums = [];
     const tableQuestionNums = [];
+    const unresolvedTableNums = [];
     const corruptedQuestionNums = [];
 
     list.forEach((q, idx) => {
@@ -353,19 +466,27 @@ const SmartUpload = () => {
       const combinedText = [q.content, q.opt_a, q.opt_b, q.opt_c, q.opt_d, q.explanation, q.correct_opt]
         .filter(Boolean)
         .join(' ');
-      if (q.image_preview || q.image_file || q.image_url) {
+      const hasImage = Boolean(q.image_preview || q.image_file || q.image_url);
+      if (hasImage) {
         imageQuestionNums.push(qNum);
       }
       if (q.tikz_codes && q.tikz_codes.length > 0) {
         tikzQuestionNums.push(qNum);
       }
-      if (/\\begin\s*\{tabular\}/.test(combinedText)) {
+      if (q.tabular_codes && q.tabular_codes.length > 0) {
         tableQuestionNums.push(qNum);
+        if (!hasImage) unresolvedTableNums.push(qNum);
+      } else if (/\\begin\s*\{(?:tabularx?|longtable)\}/.test(q.content || '')) {
+        tableQuestionNums.push(qNum);
+        if (!hasImage) unresolvedTableNums.push(qNum);
       }
       if (combinedText.includes('\uFFFD')) {
         corruptedQuestionNums.push(qNum);
       }
     });
+
+    const mediaTotal = scanStats ? scanStats.total : imageQuestionNums.length;
+    const mediaSuccess = scanStats ? scanStats.success : imageQuestionNums.length;
 
     return {
       total,
@@ -376,10 +497,16 @@ const SmartUpload = () => {
       imageCount: imageQuestionNums.length,
       imageQuestionNums,
       tikzQuestionNums,
-      tikzSuccess: tikzStats ? tikzStats.success : imageQuestionNums.length,
-      tikzTotal: tikzStats ? tikzStats.total : tikzQuestionNums.length,
-      tikzFailedNums: tikzStats ? tikzStats.failedNums : [],
+      tikzSuccess: scanStats ? scanStats.tikzSuccess : tikzQuestionNums.length,
+      tikzTotal: scanStats ? scanStats.tikzTotal : tikzQuestionNums.length,
+      tableSuccess: scanStats ? scanStats.tableSuccess : tableQuestionNums.length - unresolvedTableNums.length,
+      tableTotal: scanStats ? scanStats.tableTotal : tableQuestionNums.length,
+      mediaSuccess,
+      mediaTotal,
+      tikzFailedNums: scanStats ? scanStats.failedNums : [],
+      failedReasons: scanStats?.failedReasons || {},
       tableQuestionNums,
+      unresolvedTableNums,
       corruptedQuestionNums,
     };
   };
@@ -416,72 +543,364 @@ const SmartUpload = () => {
     alert('✅ Đã chia điểm thành công!');
   };
 
-// =====================================================================
-  // HÀM QUÉT ẢNH TIKZ (GHÉP CHÍNH XÁC VÀO CÂU HỎI MÀ KHÔNG CẦN TÌM CHỮ)
-  // =====================================================================
-  const handleScanTikzImages = async (_autoCode = null, currentQs = null) => {
-    setIsScanningTikz(true);
-    let questionsToUpdate = currentQs ? [...currentQs] : [...parsedQuestions];
+  // Render tất cả hình TikZ & Bảng biểu của 1 câu hỏi thành 1 ảnh PNG sắc nét (ghép ngang thông minh nếu có 2 hình cạnh nhau)
+  const renderMediaForQuestion = async (q, { bypassCache = false, maxTransientRetries = 2 } = {}) => {
+    const tikzCodes = Array.isArray(q?.tikz_codes) ? q.tikz_codes : [];
+    const tabularCodes = Array.isArray(q?.tabular_codes) ? q.tabular_codes : [];
 
-    // 1. Gom tất cả các câu hỏi có chứa code TikZ đã được bóc tách ở Bước 2
-    let tasks = [];
-    questionsToUpdate.forEach((q, idx) => {
-        if (q.tikz_codes && q.tikz_codes.length > 0) {
-            tasks.push({ qIndex: idx, code: q.tikz_codes[0] }); // Lấy khối code đầu tiên
+    const renderedImages = [];
+    let tikzOkCount = 0;
+    let tableOkCount = 0;
+    let failReason = '';
+
+    // 1. Vẽ ảnh cho tất cả bảng biểu (\begin{tabular} / \begin{tabularx} / \begin{longtable}) 100% offline tại trình duyệt
+    for (const tblCode of tabularCodes) {
+      try {
+        const pngUrl = renderLatexTableToPng(tblCode);
+        if (pngUrl) {
+          renderedImages.push(pngUrl);
+          tableOkCount += 1;
         }
+      } catch (err) {
+        console.error('Lỗi vẽ ảnh bảng:', err);
+        failReason = 'Lỗi phân tích cấu trúc bảng LaTeX';
+      }
+    }
+
+    // 2. Render tất cả hình vẽ TikZ qua bộ chống lỗi 3 tầng (Clean -> Compat Safe Mode -> Offline BBT) + Cache
+    for (const tkCode of tikzCodes) {
+      const res = await renderSingleTikzRobust(tkCode, {
+        preambleDefs: q?.tikz_preamble || null,
+        bypassCache,
+        maxTransientRetries,
+      });
+      if (res.image) {
+        renderedImages.push(res.image);
+        tikzOkCount += 1;
+      } else if (res.reason) {
+        failReason = res.reason;
+      }
+    }
+
+    const finalImg =
+      renderedImages.length === 0
+        ? null
+        : renderedImages.length === 1
+        ? renderedImages[0]
+        : await combinePngDataUrlsSmartly(renderedImages);
+
+    return {
+      imageUrl: finalImg,
+      tikzOk: tikzCodes.length === 0 || tikzOkCount === tikzCodes.length,
+      tableOk: tabularCodes.length === 0 || tableOkCount === tabularCodes.length,
+      hasTikz: tikzCodes.length > 0,
+      hasTable: tabularCodes.length > 0,
+      failReason,
+    };
+  };
+
+  // =====================================================================
+  // HÀM QUÉT ẢNH TIKZ & BẢNG BIỂU THÔNG MINH (TỐC ĐỘ VỪA, ÍT LỖI NHẤT)
+  //  - Bảng biểu vẽ offline tức thì (<50ms)
+  //  - TikZ chạy song song có kiểm soát (2 luồng lệch nhịp 350ms, chống quá tải RAM server)
+  //  - Tự động chạy Vòng 2 thử lại tuần tự các câu lỗi (trị cold-start / 502 / 503)
+  // =====================================================================
+  const handleScanTikzImages = async (
+    currentQs = null,
+    { onlyIndices = null, bypassCache = false } = {}
+  ) => {
+    const runId = ++scanRunIdRef.current;
+    const isCancelled = () => scanRunIdRef.current !== runId;
+
+    setIsScanningTikz(true);
+    let questionsToUpdate = Array.isArray(currentQs) ? [...currentQs] : [...parsedQuestions];
+
+    // 1. Gom toàn bộ các câu có TikZ hoặc Bảng biểu (hoặc chỉ nhóm onlyIndices khi bấm quét lại câu lỗi)
+    const allMediaIndices = [];
+    questionsToUpdate.forEach((q, idx) => {
+      const hasTikz = q.tikz_codes && q.tikz_codes.length > 0;
+      const hasTable = q.tabular_codes && q.tabular_codes.length > 0;
+      if (hasTikz || hasTable) {
+        allMediaIndices.push(idx);
+      }
     });
 
-    if (tasks.length === 0) {
-        setScanSummary(buildScanSummary(questionsToUpdate, { success: 0, total: 0, failedNums: [] }));
-        setIsScanningTikz(false);
-        return;
+    const targetIndices = Array.isArray(onlyIndices) && onlyIndices.length > 0
+      ? allMediaIndices.filter((idx) => onlyIndices.includes(idx))
+      : allMediaIndices;
+
+    if (targetIndices.length === 0) {
+      if (isCancelled()) return;
+      setScanSummary(
+        buildScanSummary(questionsToUpdate, {
+          success: 0,
+          total: 0,
+          tikzSuccess: 0,
+          tikzTotal: 0,
+          tableSuccess: 0,
+          tableTotal: 0,
+          failedNums: [],
+          failedReasons: {},
+        })
+      );
+      setIsScanningTikz(false);
+      return;
     }
 
     setScanSummary(null);
-    setScanProgress({ current: 0, total: tasks.length });
+    let completedCount = 0;
+    const totalTarget = targetIndices.length;
+    setScanProgress({
+      current: 0,
+      total: totalTarget,
+      phase: 'Đang vẽ bảng & gửi TikZ (2 luồng ổn định)...',
+    });
+
+    // Lưu trạng thái thành công/lỗi cho từng câu media (giữ lại trạng thái cũ cho câu không thuộc onlyIndices)
+    const statusByIndex = new Map();
+    allMediaIndices.forEach((idx) => {
+      const q = questionsToUpdate[idx];
+      const hasTikz = Boolean(q.tikz_codes?.length);
+      const hasTable = Boolean(q.tabular_codes?.length);
+      const alreadyHasImg = Boolean(q.image_preview);
+      statusByIndex.set(idx, {
+        hasTikz,
+        hasTable,
+        tikzOk: !hasTikz || alreadyHasImg,
+        tableOk: !hasTable || alreadyHasImg,
+        failReason: '',
+      });
+    });
+
+    // Tách câu chỉ có bảng (vẽ offline tức thì) và câu có TikZ (gọi server có kiểm soát)
+    const pureTableIndices = targetIndices.filter(
+      (idx) => !(questionsToUpdate[idx]?.tikz_codes?.length > 0)
+    );
+    const tikzIndices = targetIndices.filter(
+      (idx) => questionsToUpdate[idx]?.tikz_codes?.length > 0
+    );
+
+    // 2A. Vẽ tức thì toàn bộ câu chỉ có bảng số liệu
+    for (const qIndex of pureTableIndices) {
+      if (isCancelled()) return;
+      const result = await renderMediaForQuestion(questionsToUpdate[qIndex], { bypassCache });
+      if (isCancelled()) return;
+      statusByIndex.set(qIndex, result);
+      if (result.imageUrl) {
+        questionsToUpdate[qIndex] = {
+          ...questionsToUpdate[qIndex],
+          image_preview: result.imageUrl,
+        };
+        setParsedQuestions([...questionsToUpdate]);
+      }
+      completedCount += 1;
+      setScanProgress({
+        current: completedCount,
+        total: totalTarget,
+        phase: 'Đã vẽ xong bảng biểu, đang quét hình TikZ...',
+      });
+    }
+
+    // 2B. Vòng 1 TikZ: Chạy 2 luồng lệch nhịp 350ms (tốc độ vừa, tránh nghẽn server Render)
+    const failedPass1 = [];
+    if (tikzIndices.length > 0) {
+      await runWithControlledConcurrency(
+        tikzIndices,
+        async (qIndex) => {
+          if (isCancelled()) return;
+          const result = await renderMediaForQuestion(questionsToUpdate[qIndex], {
+            bypassCache,
+            maxTransientRetries: 1,
+          });
+          if (isCancelled()) return;
+          statusByIndex.set(qIndex, result);
+          if (result.imageUrl) {
+            questionsToUpdate[qIndex] = {
+              ...questionsToUpdate[qIndex],
+              image_preview: result.imageUrl,
+            };
+            setParsedQuestions([...questionsToUpdate]);
+          }
+          if (!result.tikzOk || !result.tableOk) {
+            failedPass1.push(qIndex);
+          }
+          completedCount += 1;
+          setScanProgress({
+            current: completedCount,
+            total: totalTarget,
+            phase: `Đang quét hình TikZ (${completedCount}/${totalTarget})...`,
+          });
+        },
+        { concurrency: 2, staggerMs: 350 }
+      );
+    }
+
+    if (isCancelled()) return;
+
+    // 2C. Vòng 2 tự động cứu hộ: Chờ máy chủ hồi 1.6s rồi thử lại TUẦN TỰ chỉ các câu bị lỗi ở Vòng 1
+    if (failedPass1.length > 0) {
+      setScanProgress({
+        current: totalTarget - failedPass1.length,
+        total: totalTarget,
+        phase: `Đang tự động thử lại ${failedPass1.length} hình bị nghẽn (chế độ tương thích)...`,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      if (isCancelled()) return;
+
+      for (let k = 0; k < failedPass1.length; k++) {
+        if (isCancelled()) return;
+        const qIndex = failedPass1[k];
+        setScanProgress({
+          current: totalTarget - failedPass1.length + k + 1,
+          total: totalTarget,
+          phase: `Đang thử lại Câu ${qIndex + 1} (${k + 1}/${failedPass1.length})...`,
+        });
+        const retryRes = await renderMediaForQuestion(questionsToUpdate[qIndex], {
+          bypassCache: true,
+          maxTransientRetries: 2,
+        });
+        if (isCancelled()) return;
+        statusByIndex.set(qIndex, retryRes);
+        if (retryRes.imageUrl) {
+          questionsToUpdate[qIndex] = {
+            ...questionsToUpdate[qIndex],
+            image_preview: retryRes.imageUrl,
+          };
+          setParsedQuestions([...questionsToUpdate]);
+        }
+        if (k < failedPass1.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 700));
+        }
+      }
+    }
+
+    if (isCancelled()) return;
+
+    // 3. Tổng hợp thống kê chính xác cho toàn bộ đề
     let successCount = 0;
+    let tikzSuccess = 0;
+    let tikzTotal = 0;
+    let tableSuccess = 0;
+    let tableTotal = 0;
     const failedNums = [];
+    const failedReasons = {};
 
-    // 2. Gửi từng code lên Server Render và gắn thẳng vào đúng Index câu hỏi đó
-    for (let i = 0; i < tasks.length; i++) {
-        const { qIndex, code } = tasks[i];
-        setScanProgress({ current: i + 1, total: tasks.length });
-        let renderedOk = false;
-
-        try {
-            const response = await fetch('https://tikz-engine-api.onrender.com/render', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ tikz_codes: [code] })
-            });
-
-            if (response.ok) {
-                const { images } = await response.json();
-                if (images[0] && images[0] !== "ERROR") {
-                    questionsToUpdate[qIndex].image_preview = images[0];
-                    successCount++;
-                    renderedOk = true;
-                    setParsedQuestions([...questionsToUpdate]); // Cập nhật ngay lên UI
-                }
-            }
-        } catch (error) {
-            console.error(`Lỗi render câu ${qIndex + 1}:`, error);
-        }
-
-        if (!renderedOk) {
-            failedNums.push(qIndex + 1);
-        }
+    for (const idx of allMediaIndices) {
+      const st = statusByIndex.get(idx);
+      if (!st) continue;
+      if (st.hasTikz) {
+        tikzTotal += 1;
+        if (st.tikzOk) tikzSuccess += 1;
+      }
+      if (st.hasTable) {
+        tableTotal += 1;
+        if (st.tableOk) tableSuccess += 1;
+      }
+      if (st.tikzOk && st.tableOk && questionsToUpdate[idx]?.image_preview) {
+        successCount += 1;
+      } else {
+        const qNum = idx + 1;
+        failedNums.push(qNum);
+        if (st.failReason) failedReasons[qNum] = st.failReason;
+      }
     }
 
     setScanSummary(
       buildScanSummary(questionsToUpdate, {
         success: successCount,
-        total: tasks.length,
+        total: allMediaIndices.length,
+        tikzSuccess,
+        tikzTotal,
+        tableSuccess,
+        tableTotal,
         failedNums,
+        failedReasons,
       })
     );
     setIsScanningTikz(false);
-    setScanProgress({ current: 0, total: 0 });
+    setScanProgress({ current: 0, total: 0, phase: '' });
+  };
+
+  // Dừng luồng quét TikZ hiện tại (giữ nguyên các câu và ảnh đã quét xong)
+  const handleStopActiveScan = () => {
+    scanRunIdRef.current += 1;
+    setIsScanningTikz(false);
+    setRescanningIndex(null);
+    setScanProgress({ current: 0, total: 0, phase: '' });
+    setScanSummary(buildScanSummary(parsedQuestions));
+  };
+
+  // Quét lại NHANH chỉ các câu bị lỗi render (không quét lại các câu đã thành công)
+  const handleRetryFailedMedia = () => {
+    if (!scanSummary?.tikzFailedNums?.length || isScanningTikz) return;
+    const failedIndices = scanSummary.tikzFailedNums.map((num) => num - 1).filter((i) => i >= 0);
+    handleScanTikzImages(null, { onlyIndices: failedIndices, bypassCache: true });
+  };
+
+  // Quét lại ảnh riêng cho 1 câu sau khi giáo viên sửa code TikZ / Bảng ở khung bên phải
+  const handleRescanSingleQuestion = async (qIndex) => {
+    setRescanningIndex(qIndex);
+    try {
+      const freshParsed = parseExamTextWithRegex(rawTexCode);
+      const targetQ = freshParsed[qIndex] || parsedQuestions[qIndex];
+      if (!targetQ) return;
+
+      const result = await renderMediaForQuestion(targetQ, {
+        bypassCache: true,
+        maxTransientRetries: 2,
+      });
+      setParsedQuestions((prev) => {
+        const next = prev.map((item, idx) =>
+          idx === qIndex
+            ? {
+                ...targetQ,
+                image_file: null,
+                image_preview: result.imageUrl || item.image_preview,
+              }
+            : item
+        );
+        const remainingFailed = (scanSummary?.tikzFailedNums || []).filter(
+          (num) => num !== qIndex + 1 || (!result.tikzOk || !result.tableOk)
+        );
+        if ((!result.tikzOk || !result.tableOk) && !remainingFailed.includes(qIndex + 1)) {
+          remainingFailed.push(qIndex + 1);
+          remainingFailed.sort((a, b) => a - b);
+        }
+        const nextReasons = { ...(scanSummary?.failedReasons || {}) };
+        if (result.tikzOk && result.tableOk) delete nextReasons[qIndex + 1];
+        else if (result.failReason) nextReasons[qIndex + 1] = result.failReason;
+
+        const mediaTotalCount = next.filter(
+          (item) => (item.tikz_codes?.length || 0) > 0 || (item.tabular_codes?.length || 0) > 0
+        ).length;
+        const tikzTotalCount = next.filter((item) => (item.tikz_codes?.length || 0) > 0).length;
+        const tableTotalCount = next.filter((item) => (item.tabular_codes?.length || 0) > 0).length;
+
+        setScanSummary(
+          buildScanSummary(next, {
+            success: Math.max(0, mediaTotalCount - remainingFailed.length),
+            total: mediaTotalCount,
+            tikzSuccess: Math.max(
+              0,
+              tikzTotalCount -
+                remainingFailed.filter((num) => (next[num - 1]?.tikz_codes?.length || 0) > 0).length
+            ),
+            tikzTotal: tikzTotalCount,
+            tableSuccess: Math.max(
+              0,
+              tableTotalCount -
+                remainingFailed.filter((num) => (next[num - 1]?.tabular_codes?.length || 0) > 0).length
+            ),
+            tableTotal: tableTotalCount,
+            failedNums: remainingFailed,
+            failedReasons: nextReasons,
+          })
+        );
+        return next;
+      });
+    } finally {
+      setRescanningIndex(null);
+    }
   };
 
   // Hàm tự động parse lại câu hỏi khi Giáo viên gõ vào khung Code
@@ -498,6 +917,8 @@ const SmartUpload = () => {
   const [grade, setGrade] = useState('Khối 12');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
+  const [answerViewMode, setAnswerViewMode] = useState(ANSWER_VIEW_MODES.IMMEDIATE);
+  const [answerMinScore, setAnswerMinScore] = useState(5);
   const [subjects, setSubjects] = useState([]);
   const [selectedSubject, setSelectedSubject] = useState('');
   const [isPublic, setIsPublic] = useState(false);
@@ -532,168 +953,198 @@ const SmartUpload = () => {
   };
 
 
-  useEffect(() => {
-    const fetchSubjects = async () => {
+  const fetchSubjects = useCallback(async () => {
+    try {
       const { data } = await supabase.from('subjects').select('*').order('created_at', { ascending: true });
       if (data) setSubjects(data);
-    };
-    fetchSubjects();
+    } catch {
+      // Mất mạng lúc mở trang -> sẽ tự tải lại khi có mạng
+    }
   }, []);
 
-  // ================= LUỒNG 1: REGEX (SIÊU TỐC - Dành cho file chuẩn) =================
-  const parseExamTextWithRegex = (rawText) => {
-    const questions = [];
+  useEffect(() => {
+    fetchSubjects();
+  }, [fetchSubjects]);
 
-    // =======================================================
-    // HÀM PHỤ: ĐẾM NGOẶC SIÊU CHUẨN ĐỂ CHỐNG ĐỨT CÔNG THỨC TOÁN
-    // =======================================================
-    const extractBraces = (text, startIdx, count) => {
-      let results = [];
-      let current = '';
-      let depth = 0;
-      let inBlock = false;
-      let i = startIdx;
+  const hasActiveWork = Boolean(
+    file || fileType || parsedQuestions.length > 0 || (rawTexCode && rawTexCode.trim().length > 0)
+  );
 
-      while (i < text.length && results.length < count) {
-        if (text[i] === '{') {
-          if (depth > 0) current += '{';
-          depth++;
-          inBlock = true;
-        } else if (text[i] === '}') {
-          depth--;
-          if (depth === 0 && inBlock) {
-            results.push(current);
-            current = '';
-            inBlock = false;
-          } else if (depth > 0) {
-            current += '}';
+  // Gom snapshot hiện tại để lưu nháp ngoại tuyến vào IndexedDB
+  const buildCurrentDraftSnapshot = useCallback(
+    () => ({
+      file,
+      fileName: file?.name || fileName || '',
+      fileMime: file?.type || '',
+      fileType,
+      examTitle,
+      duration,
+      grade,
+      startTime,
+      endTime,
+      answerViewMode,
+      answerMinScore,
+      selectedSubject,
+      isPublic,
+      isShuffleQuestions,
+      isShuffleOptions,
+      rawTexCode,
+      parsedQuestions,
+      numPdfQuestions,
+      pdfAnswers,
+      pdfQuestionTypes,
+      scanSummary,
+      editorScope,
+      activeQuestionIndex,
+    }),
+    [
+      file,
+      fileName,
+      fileType,
+      examTitle,
+      duration,
+      grade,
+      startTime,
+      endTime,
+      answerViewMode,
+      answerMinScore,
+      selectedSubject,
+      isPublic,
+      isShuffleQuestions,
+      isShuffleOptions,
+      rawTexCode,
+      parsedQuestions,
+      numPdfQuestions,
+      pdfAnswers,
+      pdfQuestionTypes,
+      scanSummary,
+      editorScope,
+      activeQuestionIndex,
+    ]
+  );
+
+  const flushDraftNow = useCallback(async () => {
+    if (!hasActiveWork) return;
+    await saveSmartUploadDraft(buildCurrentDraftSnapshot());
+    setLastDraftSavedAt(Date.now());
+  }, [hasActiveWork, buildCurrentDraftSnapshot]);
+
+  // 1. Tự động KHÔI PHỤC bản nháp ngoại tuyến khi mở lại trang / F5 / sau khi mất mạng
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const draft = await loadSmartUploadDraft();
+        if (!cancelled && draft) {
+          const hasData = Boolean(
+            draft.restoredFile ||
+              draft.fileType ||
+              (Array.isArray(draft.parsedQuestions) && draft.parsedQuestions.length > 0) ||
+              (draft.rawTexCode && draft.rawTexCode.trim().length > 0)
+          );
+          if (hasData) {
+            if (draft.restoredFile) {
+              setFile(draft.restoredFile);
+              setFileName(draft.restoredFile.name || draft.fileName || '');
+              if (draft.fileType === 'pdf' || draft.fileType === 'image') {
+                setPreviewUrl(URL.createObjectURL(draft.restoredFile));
+              }
+            } else if (draft.fileName) {
+              setFileName(draft.fileName);
+            }
+            if (draft.fileType) setFileType(draft.fileType);
+            if (draft.examTitle) setExamTitle(draft.examTitle);
+            if (draft.duration) setDuration(draft.duration);
+            if (draft.grade) setGrade(draft.grade);
+            if (draft.startTime) setStartTime(draft.startTime);
+            if (draft.endTime) setEndTime(draft.endTime);
+            if (draft.answerViewMode) setAnswerViewMode(draft.answerViewMode);
+            if (draft.answerMinScore !== undefined) setAnswerMinScore(draft.answerMinScore);
+            if (draft.selectedSubject) setSelectedSubject(draft.selectedSubject);
+            if (typeof draft.isPublic === 'boolean') setIsPublic(draft.isPublic);
+            if (typeof draft.isShuffleQuestions === 'boolean') setIsShuffleQuestions(draft.isShuffleQuestions);
+            if (typeof draft.isShuffleOptions === 'boolean') setIsShuffleOptions(draft.isShuffleOptions);
+            if (draft.rawTexCode) setRawTexCode(draft.rawTexCode);
+            if (Array.isArray(draft.parsedQuestions) && draft.parsedQuestions.length > 0) {
+              setParsedQuestions(draft.parsedQuestions);
+            }
+            if (draft.numPdfQuestions) setNumPdfQuestions(draft.numPdfQuestions);
+            if (draft.pdfAnswers) setPdfAnswers(draft.pdfAnswers);
+            if (draft.pdfQuestionTypes) setPdfQuestionTypes(draft.pdfQuestionTypes);
+            if (draft.scanSummary) setScanSummary(draft.scanSummary);
+            if (draft.editorScope) setEditorScope(draft.editorScope);
+            if (draft.activeQuestionIndex !== undefined && draft.activeQuestionIndex !== null) {
+              setActiveQuestionIndex(draft.activeQuestionIndex);
+            }
+            setDraftRestoredAt(draft.savedAt || Date.now());
+            setLastDraftSavedAt(draft.savedAt || Date.now());
           }
-        } else if (inBlock) {
-          current += text[i];
         }
-        i++;
+      } finally {
+        if (!cancelled) setDraftHydrated(true);
       }
-      return { results, endIndex: i };
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 2. Tự động LƯU NHÁP mỗi khi có thay đổi (debounce 650ms) để mất mạng / F5 không bao giờ mất bài
+  useEffect(() => {
+    if (!draftHydrated || !hasActiveWork) return undefined;
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = setTimeout(() => {
+      saveSmartUploadDraft(buildCurrentDraftSnapshot()).then(() => {
+        setLastDraftSavedAt(Date.now());
+      });
+    }, 650);
+    return () => {
+      if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    };
+  }, [draftHydrated, hasActiveWork, buildCurrentDraftSnapshot]);
+
+  // 3. Theo dõi sự kiện mất mạng / có mạng lại + tự lưu ngay khi rớt mạng hoặc sắp đóng tab
+  useEffect(() => {
+    let reconnectTimer = null;
+    const handleOffline = () => {
+      setIsOnline(false);
+      setJustReconnected(false);
+      flushDraftNow();
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      setJustReconnected(true);
+      setOfflineSaveMessage('');
+      fetchSubjects();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => setJustReconnected(false), 8000);
+    };
+    const handlePageHide = () => {
+      flushDraftNow();
     };
 
-    // =======================================================
-    // 1. DỌN DẸP RÁC VÀ BẢO TỒN CẤU TRÚC
-    // =======================================================
-    let cleanText = rawText.replace(/\\begin\{tabular\}[\s\S]*?\\end\{tabular\}/g, '')
-                           .replace(/\\begin\{center\}([\s\S]*?)\\end\{center\}/g, '$1')
-                           .replace(/\\heva\s*\{([\s\S]*?)\}/g, '\\begin{cases} $1 \\end{cases}')
-                           .replace(/\\hoac\s*\{([\s\S]*?)\}/g, '\\left[\\begin{matrix} $1 \\end{matrix}\\right.')
-                           .replace(/\\(?:textit|textbf|underline)\s*\{([\s\S]*?)\}/g, '$1');
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pagehide', handlePageHide);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+    };
+  }, [flushDraftNow, fetchSubjects]);
 
-    // Xử lý thông minh cho \immini để không bị dư ngoặc
-    cleanText = cleanText.replace(/\\immini(?:\[.*?\])?\s*/g, '');
+  // ================= LUỒNG 1: REGEX & BALANCED-BRACE PARSER (SIÊU TỐC & CHUẨN XÁC) =================
+  const parseExamTextWithRegex = (rawText) => {
+    // 1. NẾU LÀ FILE LATEX CHUẨN (\begin{ex}...\end{ex}): DÙNG BỘ ĐẾM NGOẶC CÂN BẰNG 100%
+    if (/\\begin\s*\{ex\}/.test(rawText || '')) {
+      return parseTexExBlocks(rawText);
+    }
 
-    // =======================================================
-    // 2. BẮT ĐẦU BÓC TÁCH CÂU HỎI
-    // =======================================================
-    if (cleanText.includes('\\begin{ex}')) {
-      const exBlocks = cleanText.match(/\\begin\{ex\}[\s\S]*?\\end\{ex\}/g) || [];
-      exBlocks.forEach((block, index) => {
-        let content = block.replace(/\\begin\{ex\}(\s*%\[.*?\])*/, '').replace(/\\end\{ex\}/, '');
-        let options = ['', '', '', ''], correctOpt = '', questionType = 'fill_blank';
-        
-        // 🔥 BÓC TÁCH LỜI GIẢI THAY VÌ XÓA BỎ 🔥
-        let explanation = '';
+    const questions = [];
+    let cleanText = String(rawText || '').replace(/\r\n?/g, '\n');
 
-        // 🔥 BÍ KÍP MỚI: BÓC TÁCH CODE TIKZ TRỰC TIẾP & XÓA BỎ DẤU VẾT 🔥
-        let tikzCodes = [];
-        const extractTikz = (textStr) => {
-            const regex = /\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}/g;
-            const matches = textStr.match(regex);
-            if (matches) tikzCodes.push(...matches);
-            return textStr.replace(regex, '').trim(); // Xóa sạch chữ, không để lại cảnh báo nào
-        };
-        
-        // Trường hợp 1: Dùng \begin{loigiai}...\end{loigiai}
-        const beginLgMatch = content.match(/\\begin\{loigiai\}([\s\S]*?)\\end\{loigiai\}/);
-        if (beginLgMatch) {
-            explanation = beginLgMatch[1].trim();
-            content = content.replace(beginLgMatch[0], '');
-        } else {
-            // Trường hợp 2: Dùng \loigiai{...}
-            const loigiaiMatch = content.match(/\\loigiai\s*\{/);
-            if (loigiaiMatch) {
-                const loigiaiStartIdx = loigiaiMatch.index + loigiaiMatch[0].length - 1; // Trỏ tới dấu '{'
-                const extractedLg = extractBraces(content, loigiaiStartIdx, 1); // Dùng hàm đếm ngoặc siêu xịn
-                if (extractedLg.results.length > 0) {
-                    explanation = extractedLg.results[0];
-                    content = content.substring(0, loigiaiMatch.index) + content.substring(extractedLg.endIndex);
-                } else {
-                    content = content.substring(0, loigiaiMatch.index);
-                }
-            }
-        }
-        // TÌM LỆNH \choice 
-        const choiceMatchIdx = content.search(/\\(?:choice|choiceTF|motcot|haicot|boncot)/);
-        
-        if (choiceMatchIdx !== -1) {
-          const isTF = content.includes('\\choiceTF');
-          questionType = isTF ? 'true_false' : 'multiple_choice';
-          
-          // 🔥 SỬ DỤNG HÀM ÉP KIỂU ĐỂ LẤY CHÍNH XÁC 4 ĐÁP ÁN BẤT CHẤP NGOẶC LỒNG 🔥
-          const extracted = extractBraces(content, choiceMatchIdx, 4);
-          const rawOptions = extracted.results;
-          
-          if (rawOptions.length === 4) {
-            if (isTF) {
-              let tfAnswers = [];
-              rawOptions.forEach((opt, idx) => {
-                tfAnswers.push(/(?:\\True|\\true)/.test(opt) ? 'T' : 'F');
-                options[idx] = opt.replace(/\\True|\\true/g, '').trim();
-              });
-              correctOpt = tfAnswers.join(',');
-            } else {
-              correctOpt = 'A';
-              rawOptions.forEach((opt, idx) => {
-                if (/(?:\\True|\\true)/.test(opt)) {
-                  correctOpt = ['A', 'B', 'C', 'D'][idx];
-                }
-                options[idx] = opt.replace(/\\True|\\true/g, '').trim();
-              });
-            }
-            // Xóa phần đáp án ra khỏi đề bài một cách an toàn
-            content = content.substring(0, choiceMatchIdx) + content.substring(extracted.endIndex);
-          }
-        } else {
-          // XỬ LÝ CÂU ĐIỀN KHUYẾT
-          const shortMatch = content.match(/\\shortans(?:\[.*?\])?\s*\{([\s\S]*?)\}/);
-          if (shortMatch) {
-            questionType = 'fill_blank';
-            correctOpt = shortMatch[1].trim();
-            content = content.replace(shortMatch[0], '');
-          }
-        }
-
-        // DỌN SẠCH CÁC DẤU NGOẶC RÁC DO LỆNH CŨ BỎ LẠI
-        content = content.replace(/^[\s\{]+/, '').replace(/[\s\}]+$/, '').trim(); // Bỏ ngoặc ở đầu/cuối
-        content = content.replace(/\{(\[⚠️.*?\])\}/g, '$1'); // Gỡ ngoặc bao quanh cảnh báo hình vẽ
-
-        
-
-       // TÍNH TOÁN SỐ DÒNG CỦA CÂU HỎI TRONG ĐOẠN CODE GỐC (ĐÃ FIX LỖI NHẢY VỀ ĐẦU TRANG)
-        let searchIdx = -1;
-        // Đi tìm chữ \begin{ex} thứ n tương ứng với câu hỏi hiện tại trong file gốc
-        for (let k = 0; k <= index; k++) {
-             searchIdx = rawText.indexOf('\\begin{ex}', searchIdx + 1);
-        }
-        const blockStartIdx = cleanText.indexOf(block);
-        const lineIdx = searchIdx !== -1 ? rawText.substring(0, searchIdx).split('\n').length - 1 : 0;
-
-        questions.push({ 
-          id: index + 1, type: questionType, content: content, 
-          opt_a: options[0], opt_b: options[1], opt_c: options[2], opt_d: options[3], 
-          correct_opt: correctOpt, image_file: null, image_preview: null,
-          lineIndex: lineIdx, // <-- LƯU SỐ DÒNG VÀO ĐÂY
-          explanation: explanation,
-          tikz_codes: tikzCodes
-        });
-      });
-   } else {
+    {
       // =======================================================
       // 🚀 CỖ MÁY TRẠNG THÁI XỬ LÝ FILE WORD (STATE MACHINE)
       // =======================================================
@@ -839,43 +1290,61 @@ const SmartUpload = () => {
 
 
     // =======================================================
-    // BƯỚC CUỐI CÙNG: LƯỚI QUÉT TIKZ TOÀN CẦU VÀ DỌN RÁC NGOẶC
+    // BƯỚC CUỐI CÙNG: LƯỚI QUÉT TIKZ & BẢNG BIỂU (TABULAR) TOÀN CẦU
     // =======================================================
     questions.forEach(q => {
         let extractedTikz = [];
+        let extractedTables = [];
         
-        const extractT = (textStr) => {
+        const extractT = (textStr, collectInto) => {
             if (!textStr) return '';
-            // 🔥 CẢI TIẾN: Chấp nhận cả trường hợp rụng mất dấu } ở chữ tikzpicture cuối
-            const regex = /\\begin\s*\{tikzpicture\}[\s\S]*?(?:\\end\s*\{tikzpicture\}|\\end\s*\{tikzpicture)/g;
+            // Chấp nhận cả trường hợp thiếu dấu } ở chữ tikzpicture cuối
+            const regex = /\\begin\s*\{tikzpicture\}[\s\S]*?\\end\s*\{tikzpicture\}?/g;
             const matches = textStr.match(regex);
             
-            if (matches) {
-                // Tự động vá lại dấu } nếu bị thiếu để Server Render không bị sập
-                const fixedMatches = matches.map(m => m.trim().endsWith('}') ? m : m + '}');
-                extractedTikz.push(...fixedMatches);
+            if (matches && collectInto) {
+                const fixedMatches = matches.map(m => m.trim().endsWith('}') ? m.trim() : `${m.trim()}}`);
+                collectInto.push(...fixedMatches);
             }
             return textStr.replace(regex, '').trim(); 
         };
+
+        const extractTables = (textStr, collectInto) => {
+            if (!textStr) return '';
+            // Hỗ trợ \begin{tabular}, \begin{tabularx}, \begin{longtable} (kể cả lỡ mất } cuối)
+            const tblRegex = /\\begin\s*\{(tabularx?|longtable)\}[\s\S]*?\\end\s*\{\1\}?/g;
+            const matches = textStr.match(tblRegex);
+            if (matches && collectInto) {
+                const fixedTables = matches.map(m => m.trim().endsWith('}') ? m.trim() : `${m.trim()}}`);
+                collectInto.push(...fixedTables);
+            }
+            return textStr.replace(tblRegex, '').trim();
+        };
         
-        // Hút TikZ từ mọi ngóc ngách của câu hỏi
-        q.content = extractT(q.content);
-        q.explanation = extractT(q.explanation);
+        // Hút TikZ & Bảng biểu từ ĐỀ BÀI và các phương án (KHÔNG trộn ảnh lời giải vào ảnh đề bài!)
+        q.content = extractT(q.content, extractedTikz);
         ['opt_a', 'opt_b', 'opt_c', 'opt_d'].forEach(opt => {
-            q[opt] = extractT(q[opt]);
+            q[opt] = extractT(q[opt], extractedTikz);
         });
+        q.content = extractTables(q.content, extractedTables);
+
+        // Nếu trong lời giải có TikZ thì gỡ gọn khỏi chữ (để tránh hiện code thô), KHÔNG gắn đè lên hình đề bài
+        q.explanation = extractT(q.explanation, null);
         
-        // Lưu code TikZ vào câu hỏi
+        // Lưu code TikZ & code Bảng vào câu hỏi
         q.tikz_codes = [...(q.tikz_codes || []), ...extractedTikz];
+        q.tabular_codes = [...(q.tabular_codes || []), ...extractedTables];
         
-        // DỌN SẠCH CÁC NGOẶC RÁC CỦA LỆNH \immini DƯ THỪA
+        // DỌN SẠCH CÁC NGOẶC & LỆNH BỌC RÁC CHO ĐỀ WORD / TEXT THÔ (TUYỆT ĐỐI KHÔNG PHÁ CẶP }{ CỦA PHÂN SỐ)
         const cleanBraces = (str) => {
             if (!str) return str;
-            return str.replace(/\}\s*\{/g, '\n') // Xóa }{ ở giữa
-                      .replace(/^[\s\{]+/, '')   // Xóa ngoặc { ở đầu
-                      .replace(/[\s\}]+$/, '')   // Xóa ngoặc } ở cuối
-                      .replace(/\\immini/g, '')  // Gỡ nốt chữ immini nếu còn sót
-                      .trim();
+            return str
+              .replace(/\\begin\s*\{(?:table|figure)\}(?:\s*\[[^\]]*\])?/g, '')
+              .replace(/\\end\s*\{(?:table|figure)\}/g, '')
+              .replace(/\\centering\b/g, '')
+              .replace(/\\(?:resizebox|scalebox)\s*\{[^}]*\}(?:\s*\{[^}]*\})?\s*\{\s*\}/g, '')
+              .replace(/\\immini(?:\[[^\]]*\])?/g, '')
+              .trim();
         };
         
         q.content = cleanBraces(q.content);
@@ -923,18 +1392,29 @@ const SmartUpload = () => {
         }
 
      } else if (ext === 'tex' || ext === 'txt') {
-        let rawText = await selectedFile.text();
+        // Chuẩn hóa xuống dòng về \n ngay khi đọc file để số dòng & vị trí con trỏ khớp tuyệt đối 100%
+        let rawText = (await selectedFile.text()).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
         setRawTexCode(rawText); 
         const regexResult = parseExamTextWithRegex(rawText);
         
         if (regexResult.length > 0) {
           setParsedQuestions(regexResult); 
           
-          // 🔥 BÍ KÍP MỚI: Truyền trực tiếp mảng câu hỏi vừa cắt được vào hàm quét
-          if (rawText.includes('\\begin{tikzpicture}')) {
-             handleScanTikzImages(rawText, regexResult); 
+          // Tự động quét ảnh TikZ và chuyển tất cả bảng (\begin{tabular} / \begin{tabularx} / \begin{longtable}) thành ảnh PNG sắc nét
+          if (/\\begin\s*\{(?:tikzpicture|tabularx?|longtable)\}/.test(rawText)) {
+             handleScanTikzImages(regexResult); 
           } else {
-             setScanSummary(buildScanSummary(regexResult, { success: 0, total: 0, failedNums: [] }));
+             setScanSummary(
+               buildScanSummary(regexResult, {
+                 success: 0,
+                 total: 0,
+                 tikzSuccess: 0,
+                 tikzTotal: 0,
+                 tableSuccess: 0,
+                 tableTotal: 0,
+                 failedNums: [],
+               })
+             );
           }
           
         } else {
@@ -952,7 +1432,15 @@ const SmartUpload = () => {
     const selectedFile = e.target.files[0];
     if (!selectedFile) return;
 
+    // Hủy mọi luồng quét TikZ cũ trước khi nạp file mới
+    scanRunIdRef.current += 1;
+    setIsScanningTikz(false);
+    setRescanningIndex(null);
+    setOfflineSaveMessage('');
+    setDraftRestoredAt(null);
+
     setFile(selectedFile);
+    setFileName(selectedFile.name);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(URL.createObjectURL(selectedFile));
 
@@ -964,16 +1452,51 @@ const SmartUpload = () => {
     else if (ext === 'pdf') { setFileType('pdf'); processFile(selectedFile, 'pdf'); }
     else if (['doc', 'docx'].includes(ext)) { setFileType('word'); processFile(selectedFile, 'docx'); } 
     else if (ext === 'tex') { setFileType('tex'); processFile(selectedFile, 'tex'); } 
-    else { alert("Định dạng file không hỗ trợ!"); handleRemoveFile(); }
+    else { alert("Định dạng file không hỗ trợ!"); handleRemoveFile(true); }
   };
 
-  const handleRemoveFile = () => {
-    setFile(null); setFileType(''); setPreviewUrl('');
-    setParsedQuestions([]); 
+  // Hủy bài hiện tại, dừng mọi tiến trình quét, xóa bản nháp và quay lại màn hình chọn file khác
+  const handleRemoveFile = async (skipConfirm = false) => {
+    if (!skipConfirm && hasActiveWork) {
+      const ok = window.confirm(
+        'Bạn muốn hủy bài đang quét hiện tại và quay lại chọn bài khác?\n\n(Bài nháp hiện tại sẽ được tắt và xóa sạch để bắt đầu đề mới)'
+      );
+      if (!ok) return;
+    }
+
+    scanRunIdRef.current += 1;
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    if (previewUrl) {
+      try {
+        URL.revokeObjectURL(previewUrl);
+      } catch {
+        // ignore
+      }
+    }
+
+    setIsScanningTikz(false);
+    setIsExtracting(false);
+    setRescanningIndex(null);
+    setScanProgress({ current: 0, total: 0, phase: '' });
+    setFile(null);
+    setFileName('');
+    setFileType('');
+    setPreviewUrl('');
+    setRawTexCode('');
+    setParsedQuestions([]);
     setScanSummary(null);
-    setPdfAnswers({}); 
+    setExamTitle('');
+    setActiveLine(null);
+    setActiveQuestionIndex(null);
+    setActiveCodeRange(null);
+    setEditorScope('full');
+    setPdfAnswers({});
     setPdfQuestionTypes({});
+    setDraftRestoredAt(null);
+    setLastDraftSavedAt(null);
+    setOfflineSaveMessage('');
     if (fileInputRef.current) fileInputRef.current.value = '';
+    await clearSmartUploadDraft();
   };
 
   const changeParsedCorrectOpt = (index, opt) => {
@@ -999,26 +1522,61 @@ const SmartUpload = () => {
     setPdfAnswers(prev => ({ ...prev, [qNum]: opt }));
   };
 
-  const handleQuestionImageUpload = (index, imageFile) => {
+  const handleQuestionImageUpload = async (index, imageFile) => {
     if (!imageFile) return;
-    const newQs = [...parsedQuestions];
-    if (newQs[index].image_preview) URL.revokeObjectURL(newQs[index].image_preview);
-    newQs[index].image_file = imageFile;
-    newQs[index].image_preview = URL.createObjectURL(imageFile);
-    setParsedQuestions(newQs);
+    try {
+      const dataUrl = await readFileAsDataUrl(imageFile);
+      setParsedQuestions((prev) =>
+        prev.map((item, idx) =>
+          idx === index ? { ...item, image_file: imageFile, image_preview: dataUrl } : item
+        )
+      );
+    } catch {
+      const newQs = [...parsedQuestions];
+      if (newQs[index].image_preview && newQs[index].image_preview.startsWith('blob:')) {
+        URL.revokeObjectURL(newQs[index].image_preview);
+      }
+      newQs[index].image_file = imageFile;
+      newQs[index].image_preview = URL.createObjectURL(imageFile);
+      setParsedQuestions(newQs);
+    }
   };
 
   const handleRemoveQuestionImage = (index) => {
     const newQs = [...parsedQuestions];
-    if (newQs[index].image_preview) URL.revokeObjectURL(newQs[index].image_preview);
+    if (newQs[index].image_preview && newQs[index].image_preview.startsWith('blob:')) {
+      URL.revokeObjectURL(newQs[index].image_preview);
+    }
     newQs[index].image_file = null;
     newQs[index].image_preview = null;
     setParsedQuestions(newQs);
   };
 
-  // ================= LƯU SUPABASE =================
+  // ================= LƯU SUPABASE (CHỐNG MẤT BÀI KHI RỚT MẠNG) =================
   const handleSaveToDatabase = async () => {
-    if (!file) return alert("Vui lòng tải lên file đề thi!");
+    let uploadableFile = file;
+    if (!uploadableFile && fileType === 'tex' && rawTexCode.trim()) {
+      const safeName = fileName && fileName.endsWith('.tex') ? fileName : `${examTitle || 'de-thi'}.tex`;
+      uploadableFile = new File([rawTexCode], safeName, { type: 'text/plain;charset=utf-8' });
+    }
+
+    if (!uploadableFile && parsedQuestions.length === 0) {
+      return alert("Vui lòng tải lên file đề thi!");
+    }
+
+    // Nếu đang mất kết nối mạng -> lưu nháp ngay trên máy và giữ nguyên toàn bộ trang
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await flushDraftNow();
+      setIsOnline(false);
+      setOfflineSaveMessage(
+        'Đang mất mạng nên chưa thể xuất bản lên máy chủ. Toàn bộ đề thi, code & ảnh đã được LƯU NHÁP AN TOÀN trên máy — bạn cứ giữ nguyên trang hoặc mở lại sau, khi có mạng chỉ cần bấm "Xuất Bản Đề Thi"!'
+      );
+      alert(
+        '📡 Đang mất kết nối mạng!\n\nToàn bộ bài thi và ảnh của bạn ĐÃ ĐƯỢC LƯU NHÁP AN TOÀN ngay trên máy (không bị mất kể cả khi F5). Khi có mạng lại, bạn chỉ cần bấm "Xuất Bản Đề Thi" là hoàn tất!'
+      );
+      return;
+    }
+
     if (!examTitle.trim()) return alert("Vui lòng nhập tên bài thi trước khi lưu!");
     if (!selectedSubject) return alert("Vui lòng chọn Môn học cho đề thi này!");
     if (startTime && endTime && new Date(startTime) >= new Date(endTime)) {
@@ -1026,16 +1584,29 @@ const SmartUpload = () => {
     }
 
     setIsSaving(true);
+    setOfflineSaveMessage('');
     try {
-      const fileExt = file.name.split('.').pop();
-      const fileName = `exam_${Math.random().toString(36).substring(2, 15)}_${Date.now()}.${fileExt}`;
-      const { error: uploadError } = await supabase.storage.from('class_documents').upload(`exams/${fileName}`, file);
-      if (uploadError) throw new Error(uploadError.message);
-      
-      const { data: publicUrlData } = supabase.storage.from('class_documents').getPublicUrl(`exams/${fileName}`);
-      const finalFileUrl = publicUrlData.publicUrl;
+      let finalFileUrl = null;
+      if (uploadableFile) {
+        const fileExt = (uploadableFile.name || 'tex').split('.').pop();
+        const storageName = `exam_${Math.random().toString(36).substring(2, 15)}_${Date.now()}.${fileExt}`;
+        const { error: uploadError } = await supabase.storage
+          .from('class_documents')
+          .upload(`exams/${storageName}`, uploadableFile, { cacheControl: '31536000' });
+        if (uploadError) throw new Error(uploadError.message);
+
+        const { data: publicUrlData } = supabase.storage
+          .from('class_documents')
+          .getPublicUrl(`exams/${storageName}`);
+        finalFileUrl = publicUrlData.publicUrl;
+      }
 
       const isPdfOrImage = fileType === 'pdf' || fileType === 'image';
+      const parsedMinScore = Math.max(0, Math.min(10, Number(answerMinScore) || 0));
+      const answerPolicy = { mode: answerViewMode, minScore: parsedMinScore };
+      const rawAnswerKey = fileType === 'pdf' ? { answers: pdfAnswers, types: pdfQuestionTypes } : null;
+      const mergedAnswerKey = attachPolicyToAnswerKey(rawAnswerKey, answerPolicy);
+
       const baseExamPayload = {
         title: examTitle,
         duration: parseInt(duration, 10) || 45,
@@ -1047,72 +1618,53 @@ const SmartUpload = () => {
         is_shuffle_options: isShuffleOptions,
         is_public: isPublic,
         subject_id: selectedSubject,
-        answer_key: fileType === 'pdf' ? { answers: pdfAnswers, types: pdfQuestionTypes } : null,
+        answer_key: mergedAnswerKey,
       };
 
       const extendedPayload = {
         ...baseExamPayload,
         start_time: startTime ? new Date(startTime).toISOString() : null,
         end_time: endTime ? new Date(endTime).toISOString() : null,
+        answer_view_mode: answerViewMode,
+        answer_min_score: parsedMinScore,
         teacher_id: localStorage.getItem('user_id') || null,
       };
 
       let { data: examData, error: examError } = await supabase.from('exams').insert([extendedPayload]).select();
       if (examError && /column|schema/i.test(examError.message || '')) {
-        // Fallback nếu chưa chạy file supabase_migration.sql
         const retry = await supabase.from('exams').insert([baseExamPayload]).select();
         examData = retry.data;
         examError = retry.error;
-        if (!examError && (startTime || endTime)) {
-          alert("⚠️ Đề đã lưu nhưng cần chạy file supabase_migration.sql trên Supabase để kích hoạt cột Lịch mở/đóng đề!");
-        }
       }
       
       if (examError) throw examError;
       
       const newExamId = examData[0].id;
+      saveLocalExamAnswerPolicy(newExamId, answerPolicy);
 
       if ((fileType === 'word' || fileType === 'tex') && parsedQuestions.length > 0) {
-        const questionsToInsert = await Promise.all(parsedQuestions.map(async (q) => {
-          let imageUrl = null;
-          
-          // Ưu tiên 1: Nếu có file ảnh tải lên bằng tay
-          if (q.image_file) {
-            const imgExt = q.image_file.name.split('.').pop();
-            const imgName = `q_img_${Math.random().toString(36).substring(2, 15)}_${Date.now()}.${imgExt}`;
-            const { error: imgUploadErr } = await supabase.storage.from('class_documents').upload(`questions/${imgName}`, q.image_file);
-            if (!imgUploadErr) {
-              const { data: imgUrlData } = supabase.storage.from('class_documents').getPublicUrl(`questions/${imgName}`);
-              imageUrl = imgUrlData.publicUrl;
-            }
-          } 
-          // Ưu tiên 2: Nếu không có file nhưng có ảnh TikZ (chuỗi data:image/png;base64)
-          else if (q.image_preview && q.image_preview.startsWith('data:image')) {
-            try {
-              // Chuyển Base64 của TikZ thành File để upload
-              const base64Data = q.image_preview.split(',')[1];
-              const blob = await fetch(q.image_preview).then(res => res.blob());
-              const imgName = `tikz_${Math.random().toString(36).substring(2, 15)}_${Date.now()}.png`;
-              
-              const { error: tikzUploadErr } = await supabase.storage.from('class_documents').upload(`questions/${imgName}`, blob, { contentType: 'image/png' });
-              if (!tikzUploadErr) {
-                const { data: imgUrlData } = supabase.storage.from('class_documents').getPublicUrl(`questions/${imgName}`);
-                imageUrl = imgUrlData.publicUrl;
-              }
-            } catch (e) { console.error("Lỗi upload TikZ:", e); }
-          }
+        // Upload ảnh TikZ / bảng biểu lên Supabase Storage dạng WebP nhẹ + cache 1 năm (4 luồng song song)
+        const questionsToInsert = await mapWithConcurrency(parsedQuestions, 4, async (q) => {
+          const imageUrl = await uploadQuestionImageToStorage({
+            file: q.image_file || null,
+            dataUrl: q.image_preview || null,
+            existingUrl: q.image_url || null,
+          });
 
           return {
-            content: q.content, 
-            opt_a: q.opt_a, opt_b: q.opt_b, opt_c: q.opt_c, opt_d: q.opt_d,
-            correct_opt: q.correct_opt, 
+            content: q.content,
+            opt_a: q.opt_a,
+            opt_b: q.opt_b,
+            opt_c: q.opt_c,
+            opt_d: q.opt_d,
+            correct_opt: q.correct_opt,
             explanation: q.explanation || '', // Phòng trường hợp null
-            level: 'Trung bình', 
+            level: 'Trung bình',
             subject_id: selectedSubject,
-            image_url: imageUrl, // BÂY GIỜ ĐÃ LƯU ĐƯỢC CẢ ẢNH TIKZ
-            question_type: q.type 
+            image_url: imageUrl, // URL nhẹ trên Supabase Storage CDN (hoặc fallback an toàn)
+            question_type: q.type,
           };
-        }));
+        });
 
         const { data: qData, error: qError } = await supabase.from('question_bank').insert(questionsToInsert).select();
         if (qError) throw qError;
@@ -1133,9 +1685,29 @@ const SmartUpload = () => {
         });
       }
 
+      await clearSmartUploadDraft();
+      setLastDraftSavedAt(null);
+      setDraftRestoredAt(null);
       alert(`✅ Đã lưu đề thi và ảnh thành công!`); navigate('/admin/exams');
     } catch (error) {
-      alert("❌ Lỗi: " + error.message);
+      const msg = String(error?.message || error || '');
+      const isNetworkFailure =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        /failed to fetch|networkerror|load failed|network request failed|fetch/i.test(msg);
+
+      // Dù gặp lỗi mạng hay lỗi server -> luôn lưu nháp ngay tại máy để bài vẫn ở nguyên đó!
+      await flushDraftNow();
+      if (isNetworkFailure) {
+        setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : false);
+        setOfflineSaveMessage(
+          'Kết nối mạng bị gián đoạn khi đang lưu. Toàn bộ bài thi & ảnh ĐÃ ĐƯỢC LƯU NHÁP AN TOÀN ngay tại đây — đợi mạng ổn định rồi bấm "Xuất Bản Đề Thi" lại nhé!'
+        );
+        alert(
+          '📡 Mất kết nối mạng trong lúc lưu!\n\nĐừng lo: toàn bộ câu hỏi, code và ảnh của bạn ĐÃ ĐƯỢC LƯU NHÁP AN TOÀN ngay tại đây. Khi có mạng trở lại bạn chỉ cần bấm "Xuất Bản Đề Thi" lần nữa!'
+        );
+      } else {
+        alert("❌ Lỗi khi lưu lên máy chủ (bản nháp vẫn được giữ nguyên trên máy): " + msg);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -1145,22 +1717,161 @@ const SmartUpload = () => {
  return (
     <div className="h-[calc(100vh-100px)] flex flex-col">
       {/* ========================================================= */}
-      {/* HEADER & NÚT LƯU */}
+      {/* HEADER + NÚT QUAY LẠI QUÉT BÀI KHÁC + LƯU NHÁP & XUẤT BẢN */}
       {/* ========================================================= */}
-      <div className="mb-4 flex justify-between items-center shrink-0">
-        <div>
-          <h2 className="text-2xl font-bold text-[#007575]">Đăng và chỉnh sửa đề thi.</h2>
-          <p className="text-gray-600 mt-1 text-sm">Lưu ý: Ưu tiên sử dụng pdf. Khả dụng PDF/Tex/Word</p>
+      <div className="mb-3 flex flex-wrap justify-between items-center gap-3 shrink-0">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-2xl font-bold text-[#007575]">Đăng và chỉnh sửa đề thi</h2>
+            {hasActiveWork && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                  !isOnline
+                    ? 'bg-amber-50 text-amber-800 border-amber-300'
+                    : 'bg-[#F4FAFA] text-[#006D5B] border-[#48D1CC]/70'
+                }`}
+                title="Hệ thống tự động lưu nháp ngoại tuyến trên trình duyệt để không bao giờ mất bài khi rớt mạng hay F5"
+              >
+                {!isOnline ? (
+                  <>
+                    <WifiOff size={13} className="text-amber-600" /> Mất mạng • Đã lưu nháp trên máy
+                  </>
+                ) : lastDraftSavedAt ? (
+                  <>
+                    <HardDrive size={13} className="text-[#008B8B]" /> Đã tự lưu nháp (
+                    {new Date(lastDraftSavedAt).toLocaleTimeString('vi-VN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })}
+                    )
+                  </>
+                ) : (
+                  <>
+                    <HardDrive size={13} className="text-[#008B8B]" /> Tự động lưu nháp bật
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+          <p className="text-gray-600 mt-0.5 text-sm truncate">
+            {hasActiveWork && (file?.name || fileName)
+              ? `Đang mở: ${file?.name || fileName}`
+              : 'Hỗ trợ PDF / LaTeX (.tex) / Word (.docx) — tự động lưu nháp an toàn khi mất mạng'}
+          </p>
         </div>
-        <button onClick={handleSaveToDatabase} disabled={isSaving || !file} className="bg-[#006D5B] hover:bg-[#255456] disabled:opacity-50 text-white px-8 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-md transition-all">
-          {isSaving ? 'Đang lưu...' : <><Save size={20} /> Xuất Bản Đề Thi</>}
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {hasActiveWork && (
+            <button
+              type="button"
+              onClick={() => handleRemoveFile(false)}
+              disabled={isSaving}
+              className="bg-white hover:bg-red-50 text-[#255456] hover:text-red-600 border border-[#5F9EA0]/50 hover:border-red-300 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-xs transition-all disabled:opacity-50"
+              title="Hủy bài đang quét hiện tại và quay lại chọn file đề khác"
+            >
+              <ArrowLeft size={17} /> Quay lại / Quét bài khác
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleSaveToDatabase}
+            disabled={isSaving || !hasActiveWork}
+            className={`px-6 sm:px-7 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md transition-all disabled:opacity-50 ${
+              !isOnline
+                ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                : 'bg-[#006D5B] hover:bg-[#255456] text-white'
+            }`}
+          >
+            {isSaving ? (
+              'Đang lưu...'
+            ) : !isOnline ? (
+              <>
+                <HardDrive size={18} /> Lưu Nháp Ngoại Tuyến
+              </>
+            ) : (
+              <>
+                <Save size={18} /> Xuất Bản Đề Thi
+              </>
+            )}
+          </button>
+        </div>
       </div>
+
+      {/* BANNER TRẠNG THÁI MẤT MẠNG / CÓ MẠNG LẠI / KHÔI PHỤC BẢN NHÁP */}
+      {(!isOnline || offlineSaveMessage) && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <WifiOff size={17} className="text-amber-600 shrink-0" />
+            <span>
+              {offlineSaveMessage ||
+                'Đang mất kết nối mạng — Toàn bộ đề thi, code & ảnh đã được tự động lưu an toàn ngay trên máy. Bạn cứ tiếp tục chỉnh sửa; khi có mạng lại bấm "Xuất Bản Đề Thi" để đồng bộ lên hệ thống.'}
+            </span>
+          </div>
+          {offlineSaveMessage && isOnline && (
+            <button
+              type="button"
+              onClick={() => setOfflineSaveMessage('')}
+              className="p-1 rounded hover:bg-amber-200/60 shrink-0"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {isOnline && justReconnected && hasActiveWork && (
+        <div className="mb-3 px-4 py-2.5 rounded-xl bg-[#7FFFD4]/30 border border-[#20B2AA] text-[#006D5B] text-xs sm:text-sm font-bold flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2">
+            <Wifi size={16} className="text-[#008B8B] shrink-0" />
+            <span>
+              Đã kết nối mạng trở lại! Toàn bộ bài thi &amp; ảnh của bạn vẫn còn nguyên vẹn — bấm{' '}
+              <strong>Xuất Bản Đề Thi</strong> để lưu lên hệ thống.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setJustReconnected(false)}
+            className="p-1 rounded hover:bg-white/60 shrink-0"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {isOnline && !justReconnected && draftRestoredAt && hasActiveWork && (
+        <div className="mb-3 px-4 py-2 rounded-xl bg-[#F4FAFA] border border-[#48D1CC]/70 text-[#007575] text-xs font-bold flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span>
+            📂 Đã tự động giữ lại bài làm nháp lúc{' '}
+            {new Date(draftRestoredAt).toLocaleTimeString('vi-VN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}{' '}
+            (sau khi mất mạng / tải lại trang). Bạn có thể sửa tiếp và xuất bản, hoặc bấm{' '}
+            <button
+              type="button"
+              onClick={() => handleRemoveFile(false)}
+              className="underline text-red-600 hover:text-red-700 font-black"
+            >
+              Quay lại / Quét bài khác
+            </button>
+            .
+          </span>
+          <button
+            type="button"
+            onClick={() => setDraftRestoredAt(null)}
+            className="p-1 rounded hover:bg-[#AFEEEE]/50 shrink-0"
+            title="Ẩn thông báo này"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* ========================================================= */}
       {/* THANH THÔNG TIN CHUNG (NẰM NGANG, GỌN GÀNG Ở TRÊN CÙNG) */}
       {/* ========================================================= */}
-      {file && (
+      {hasActiveWork && (
         <div className="bg-white border border-[#AFEEEE]/80 rounded-xl p-3 mb-4 shadow-sm flex flex-wrap items-center gap-4 shrink-0 transition-all">
           <div className="flex items-center gap-2 font-bold text-[#255456] bg-[#AFEEEE]/35 px-3 py-1.5 rounded-lg">
             <Settings size={16} className="text-[#008B8B]"/> Cài đặt
@@ -1189,14 +1900,44 @@ const SmartUpload = () => {
             <input type="datetime-local" value={endTime} onChange={e=>setEndTime(e.target.value)} className="bg-white px-2 py-1 rounded border border-[#5F9EA0]/40 text-xs outline-none focus:border-[#008B8B]" />
           </div>
 
+          {/* TÙY CHỌN QUYỀN XEM ĐÁP ÁN CỦA HỌC SINH (3 CHẾ ĐỘ) */}
+          <div className="flex flex-wrap items-center gap-2 text-xs bg-[#E8F8F8] px-3 py-1.5 rounded-lg border border-[#48D1CC]/70">
+            <span className="font-black text-[#006D5B] whitespace-nowrap">👁️ Cho HS xem đáp án:</span>
+            <select
+              value={answerViewMode}
+              onChange={(e) => setAnswerViewMode(e.target.value)}
+              className="bg-white px-2.5 py-1 rounded-md border border-[#20B2AA]/50 font-bold text-[#255456] text-xs outline-none focus:border-[#008B8B]"
+            >
+              <option value={ANSWER_VIEW_MODES.IMMEDIATE}>Xem ngay sau khi làm bài</option>
+              <option value={ANSWER_VIEW_MODES.AFTER_CLASS_DONE}>Xem sau khi cả lớp làm xong</option>
+              <option value={ANSWER_VIEW_MODES.MIN_SCORE}>Đạt điểm tối thiểu mới được xem</option>
+            </select>
+            {answerViewMode === ANSWER_VIEW_MODES.MIN_SCORE && (
+              <div className="inline-flex items-center gap-1.5 bg-white px-2 py-0.5 rounded-md border border-[#008B8B]/50">
+                <span className="font-bold text-[#007575]">≥</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="10"
+                  step="0.5"
+                  value={answerMinScore}
+                  onChange={(e) => setAnswerMinScore(e.target.value)}
+                  className="w-12 text-center font-black text-[#006D5B] outline-none text-xs"
+                  title="Điểm tối thiểu (thang 10) để được xem đáp án"
+                />
+                <span className="font-bold text-[#5F9EA0]">/ 10đ</span>
+              </div>
+            )}
+          </div>
+
           <div className="flex items-center gap-4 border-l border-[#AFEEEE]/60 pl-4 ml-auto">
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[#008B8B] transition-colors">
               <input type="checkbox" checked={isShuffleQuestions} onChange={(e) => setIsShuffleQuestions(e.target.checked)} className="w-4 h-4 rounded accent-[#008B8B]" />
-              <span className="text-sm font-medium">Đảo câu</span>
+              <span className="text-sm font-medium">Trộn câu hỏi</span>
             </label>
             <label className="flex items-center gap-1.5 cursor-pointer hover:text-[#008B8B] transition-colors">
               <input type="checkbox" checked={isShuffleOptions} onChange={(e) => setIsShuffleOptions(e.target.checked)} className="w-4 h-4 rounded accent-[#008B8B]" />
-              <span className="text-sm font-medium">Đảo đáp án</span>
+              <span className="text-sm font-medium">Trộn đáp án &amp; Đ/S</span>
             </label>
             <label className="flex items-center gap-1.5 cursor-pointer text-[#007575] bg-[#AFEEEE]/40 px-3 py-1.5 rounded-lg border border-[#48D1CC]/50 hover:bg-[#AFEEEE]/65 transition-colors">
               <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} className="w-4 h-4 accent-[#008B8B]" />
@@ -1231,7 +1972,7 @@ const SmartUpload = () => {
                         Đang chuyển ảnh {scanProgress.current}/{scanProgress.total}
                       </>
                     ) : (
-                      <><Sparkles size={16}/> Quét ảnh TikZ</>
+                      <><Sparkles size={16}/> Quét ảnh TikZ & Bảng</>
                     )}
                   </button>
                   <button onClick={() => setIsScoreModalOpen(true)} className="bg-[#255456] hover:bg-[#007575] text-white font-bold py-1.5 px-4 rounded-lg flex items-center gap-2 shadow-sm transition-all text-sm border border-transparent">
@@ -1241,37 +1982,23 @@ const SmartUpload = () => {
               </div>
               
               <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar bg-[#F4FAFA]/60">
-                {parsedQuestions.map((q, index) => (
+                {parsedQuestions.map((q, index) => {
+                  const isCardSelected = activeQuestionIndex === index;
+                  const hasMediaCode =
+                    (q.tikz_codes && q.tikz_codes.length > 0) ||
+                    (q.tabular_codes && q.tabular_codes.length > 0);
+                  return (
                   <div 
                       key={index} 
                      onClick={(e) => {
                         e.stopPropagation();
-                        // TỰ ĐỘNG CUỘN BẢNG CODE BÊN PHẢI TỚI ĐÚNG DÒNG (CHUẨN 100%)
-                        if (fileType === 'tex' && q.lineIndex !== undefined) {
-                          setActiveLine(q.lineIndex); // Bật mũi tên xanh bên cột số
-                          
-                          const scrollContainer = document.querySelector('.custom-scrollbar.relative');
-                          
-                          // Kiểm tra xem cột số dòng (Gutter) có tồn tại không
-                          if (scrollContainer && lineNumbersRef.current) {
-                            // 1. Tóm đúng cái thẻ <div> chứa số dòng hiện tại ở cột bên trái
-                            const lineElement = lineNumbersRef.current.children[q.lineIndex];
-                            
-                            if (lineElement) {
-                              // 2. Trình duyệt tự trả về tọa độ pixel thực tế của thẻ div đó
-                              const exactTop = lineElement.offsetTop;
-                              
-                              // Trừ hao 50px để dòng code không bị dính mép trên
-                              const targetTop = Math.max(0, exactTop - 50); 
-                              
-                              // 3. Cuộn cả bảng code và cột số dòng đến đúng pixel đó
-                              scrollContainer.scrollTo({ top: targetTop, behavior: 'smooth' });
-                              lineNumbersRef.current.scrollTo({ top: targetTop, behavior: 'smooth' });
-                            }
-                          }
-                        }
+                        jumpToQuestionInCode(index, 'question');
                       }}
-                      className="border border-[#AFEEEE]/80 p-4 bg-white rounded-xl relative shadow-sm hover:border-[#008B8B] hover:shadow-md transition-all cursor-pointer group flex flex-col gap-4"
+                      className={`p-4 bg-white rounded-xl relative shadow-sm transition-all cursor-pointer group flex flex-col gap-4 border ${
+                        isCardSelected
+                          ? 'border-[#008B8B] ring-2 ring-[#48D1CC]/60 shadow-md'
+                          : 'border-[#AFEEEE]/80 hover:border-[#008B8B] hover:shadow-md'
+                      }`}
                     >
                     
                     {/* ======================================================== */}
@@ -1281,32 +2008,93 @@ const SmartUpload = () => {
                       
                       {/* Nửa trái: Đề bài & Ảnh */}
                       <div className="flex-1 w-full">
-                        <div className="font-bold text-[#007575] text-lg mb-2">Câu {q.id}:</div>
-                        
-                        {/* 1A. Chữ đề bài */}
-                        {q.isEditing ? (
-                          <div className="mb-3 bg-white rounded-lg border shadow-inner" onClick={e => e.stopPropagation()}>
-                            <BlockEditor initialContent={q.content} onChange={(content) => updateParsedQuestion(index, 'content', content)} />
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                          <div className="font-bold text-[#007575] text-lg flex items-center gap-2">
+                            <span>Câu {q.id}:</span>
+                            {isCardSelected && (
+                              <span className="text-[11px] font-black bg-[#008B8B] text-white px-2 py-0.5 rounded-full">
+                                Đang trỏ code
+                              </span>
+                            )}
                           </div>
-                        ) : (
-                          <div className="content-preview text-[#255456] leading-relaxed font-medium mb-3"><SafeLatex>{q.content}</SafeLatex></div>
-                        )}
-
-                        {/* 1B. Khung Ảnh (TikZ hoặc tải tay) - Nằm ngay dưới chữ */}
-                        <div className="mb-2 bg-[#F4FAFA] border border-dashed border-[#5F9EA0]/50 p-3 rounded-lg" onClick={e => e.stopPropagation()}>
-                          <div className="flex justify-between items-center mb-2">
-                            <span className="text-xs font-bold text-[#5F9EA0]">🖼️ Đính kèm ảnh minh họa</span>
-                            {q.image_preview && <button onClick={() => handleRemoveQuestionImage(index)} className="text-red-500 hover:text-white text-xs font-bold bg-red-50 hover:bg-red-500 px-2 py-1 rounded transition-colors">Xóa ảnh</button>}
+                          <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => jumpToQuestionInCode(index, 'question')}
+                              className="px-2.5 py-1 rounded-lg bg-[#F4FAFA] hover:bg-[#008B8B] text-[#007575] hover:text-white border border-[#AFEEEE] text-[11px] font-bold transition-colors"
+                              title="Nhảy chính xác tới dòng code của câu này ở khung bên phải"
+                            >
+                              &lt;/&gt; Nhảy tới code câu
+                            </button>
+                            {hasMediaCode && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToQuestionInCode(index, 'media')}
+                                  className="px-2.5 py-1 rounded-lg bg-[#AFEEEE]/45 hover:bg-[#007575] text-[#006D5B] hover:text-white border border-[#48D1CC]/60 text-[11px] font-bold transition-colors"
+                                  title="Nhảy thẳng vào dòng code TikZ / Bảng biểu của câu này"
+                                >
+                                  🖼️ Sửa code hình/bảng
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={rescanningIndex === index}
+                                  onClick={() => handleRescanSingleQuestion(index)}
+                                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#7FFFD4]/35 text-[#367588] border border-[#5F9EA0]/40 text-[11px] font-bold transition-colors disabled:opacity-50"
+                                  title="Quét lại ảnh TikZ / Bảng riêng câu này sau khi sửa code"
+                                >
+                                  {rescanningIndex === index ? '⏳ Đang vẽ...' : '🔄 Quét lại ảnh'}
+                                </button>
+                              </>
+                            )}
                           </div>
-                          {!q.image_preview ? (
-                            <label className="flex justify-center p-2 bg-[#AFEEEE]/30 text-[#007575] border border-[#48D1CC]/40 rounded cursor-pointer hover:bg-[#AFEEEE]/55 font-semibold text-sm transition-colors">
-                              Tải ảnh lên (Hoặc đợi quét TikZ) 
-                              <input type="file" className="hidden" accept="image/*" onChange={e => handleQuestionImageUpload(index, e.target.files[0])}/>
-                            </label>
-                          ) : (
-                            <img src={q.image_preview} className="max-h-48 mx-auto rounded border border-gray-200 shadow-sm" alt="Preview" />
-                          )}
                         </div>
+                        
+                        {/* 1A & 1B. Chữ đề bài + Khung Ảnh ĐÚNG VỊ TRÍ như đề gốc (trên / giữa bảng / dưới bảng) */}
+                        {q.isEditing ? (
+                          <>
+                            <div className="mb-3 bg-white rounded-lg border shadow-inner" onClick={e => e.stopPropagation()}>
+                              <BlockEditor initialContent={q.content} onChange={(content) => updateParsedQuestion(index, 'content', content)} />
+                            </div>
+                            <div className="mb-2 bg-[#F4FAFA] border border-dashed border-[#5F9EA0]/50 p-3 rounded-lg" onClick={e => e.stopPropagation()}>
+                              <div className="flex justify-between items-center mb-2">
+                                <span className="text-xs font-bold text-[#5F9EA0]">🖼️ Đính kèm ảnh minh họa</span>
+                                {q.image_preview && <button onClick={() => handleRemoveQuestionImage(index)} className="text-red-500 hover:text-white text-xs font-bold bg-red-50 hover:bg-red-500 px-2 py-1 rounded transition-colors">Xóa ảnh</button>}
+                              </div>
+                              {!q.image_preview ? (
+                                <label className="flex justify-center p-2 bg-[#AFEEEE]/30 text-[#007575] border border-[#48D1CC]/40 rounded cursor-pointer hover:bg-[#AFEEEE]/55 font-semibold text-sm transition-colors">
+                                  Tải ảnh lên (Hoặc đợi quét TikZ) 
+                                  <input type="file" className="hidden" accept="image/*" onChange={e => handleQuestionImageUpload(index, e.target.files[0])}/>
+                                </label>
+                              ) : (
+                                <img src={q.image_preview} className="max-h-56 mx-auto rounded border border-gray-200 shadow-sm" alt="Preview" />
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="mb-2">
+                            <QuestionContentWithImage
+                              content={q.content}
+                              contentClassName="content-preview text-[#255456] leading-relaxed font-medium"
+                              imageSlot={
+                                <div className="my-2.5 bg-[#F4FAFA] border border-dashed border-[#5F9EA0]/50 p-3 rounded-lg" onClick={e => e.stopPropagation()}>
+                                  <div className="flex justify-between items-center mb-2">
+                                    <span className="text-xs font-bold text-[#5F9EA0]">🖼️ Đính kèm ảnh minh họa</span>
+                                    {q.image_preview && <button onClick={() => handleRemoveQuestionImage(index)} className="text-red-500 hover:text-white text-xs font-bold bg-red-50 hover:bg-red-500 px-2 py-1 rounded transition-colors">Xóa ảnh</button>}
+                                  </div>
+                                  {!q.image_preview ? (
+                                    <label className="flex justify-center p-2 bg-[#AFEEEE]/30 text-[#007575] border border-[#48D1CC]/40 rounded cursor-pointer hover:bg-[#AFEEEE]/55 font-semibold text-sm transition-colors">
+                                      Tải ảnh lên (Hoặc đợi quét TikZ) 
+                                      <input type="file" className="hidden" accept="image/*" onChange={e => handleQuestionImageUpload(index, e.target.files[0])}/>
+                                    </label>
+                                  ) : (
+                                    <img src={q.image_preview} className="max-h-56 mx-auto rounded border border-gray-200 shadow-sm" alt="Preview" />
+                                  )}
+                                </div>
+                              }
+                            />
+                          </div>
+                        )}
                       </div>
 
                       {/* Nửa phải: Nút Lưu/Sửa & Chọn loại câu hỏi */}
@@ -1410,88 +2198,261 @@ const SmartUpload = () => {
                     )}
 
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
-            {/* NỬA PHẢI: KHUNG CODE EDITOR TRẮNG (CÓ ĐÁNH SỐ DÒNG CHUẨN AZOTA) */}
-            <div className="w-[45%] flex flex-col bg-white border border-[#AFEEEE]/80 rounded-2xl shadow-sm overflow-hidden shrink-0">
-              <div className="bg-[#AFEEEE]/30 px-4 py-2.5 border-b border-[#48D1CC]/40 flex justify-between items-center shrink-0">
-                <span className="text-[#255456] font-mono text-sm font-bold flex items-center gap-2">
-                  <FileText size={16} className="text-[#008B8B]"/> {file.name}
-                </span>
-                <button 
-                  onClick={() => {
-                    const newResult = parseExamTextWithRegex(rawTexCode);
-                    
-                    // 🔥 BÍ KÍP BẢO TỒN ẢNH: Nhặt ảnh từ mảng cũ đắp sang mảng mới
-                    const finalQuestions = newResult.map((newQ, idx) => {
-                      const oldQ = parsedQuestions[idx]; 
-                      if (oldQ) {
-                        return { 
-                          ...newQ, 
-                          image_file: oldQ.image_file, 
-                          image_preview: oldQ.image_preview 
-                        };
-                      }
-                      return newQ;
-                    });
+            {/* NỬA PHẢI: KHUNG CODE EDITOR TRẮNG (100% CHÍNH XÁC TỪNG DÒNG + CHẾ ĐỘ TÁCH RIÊNG 1 CÂU) */}
+            {(() => {
+              const activeLoc =
+                activeQuestionIndex !== null
+                  ? locateQuestionInTex(rawTexCode, activeQuestionIndex)
+                  : null;
+              const isSingleScope = editorScope === 'single' && Boolean(activeLoc);
+              const displayedCode = isSingleScope ? activeLoc.blockText : rawTexCode;
+              const baseLineNumber = isSingleScope ? activeLoc.startLine : 0;
+              const displayedLines = displayedCode.split('\n');
 
-                    setParsedQuestions(finalQuestions);
-                  }}
-                  className="bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors shadow-sm flex items-center gap-2"
-                >
-                  <UploadCloud size={14}/> Dịch lại Code
-                </button>
-              </div>
-              
-             {/* KHU VỰC TEXTAREA CÓ SỐ DÒNG BÊN TRÁI */}
-              <div className="flex flex-1 overflow-hidden bg-white relative">
-                
-               {/* Gutter chứa số dòng (Đã thêm tính năng bôi đậm dòng đang chọn) */}
-                <div 
-                  ref={lineNumbersRef}
-                  className="w-14 bg-[#F4FAFA] border-r border-[#AFEEEE]/60 text-right pr-1 py-4 text-[#5F9EA0] font-mono text-[13px] leading-relaxed select-none overflow-hidden shrink-0"
-                >
-                  {rawTexCode.split('\n').map((_, i) => (
-                    <div 
-                      key={i} 
-                      className={`flex items-center justify-end gap-1 ${activeLine === i ? 'text-white bg-[#008B8B] font-bold px-1 rounded-sm shadow-sm z-10 relative scale-110 -ml-1' : 'pr-1'}`}
-                    >
-                      {activeLine === i && <span className="text-[10px]">▶</span>}
-                      {i+1}
+              return (
+                <div className="w-[45%] flex flex-col bg-white border border-[#AFEEEE]/80 rounded-2xl shadow-sm overflow-hidden shrink-0">
+                  <div className="bg-[#AFEEEE]/30 px-3.5 py-2.5 border-b border-[#48D1CC]/40 space-y-2 shrink-0">
+                    <div className="flex flex-wrap justify-between items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[#255456] font-mono text-xs sm:text-sm font-bold flex items-center gap-1.5 truncate">
+                          <FileText size={15} className="text-[#008B8B] shrink-0" /> {file.name}
+                        </span>
+                        {activeQuestionIndex !== null && activeLine !== null && (
+                          <span className="text-[11px] font-black bg-[#008B8B] text-white px-2 py-0.5 rounded-full shrink-0">
+                            Câu {activeQuestionIndex + 1} • Dòng {activeLine + 1}
+                          </span>
+                        )}
+                      </div>
+
+                      <button 
+                        onClick={() => {
+                          const newResult = parseExamTextWithRegex(rawTexCode);
+                          
+                          // Bảo tồn ảnh cũ và tự động vẽ lại ảnh bảng mới nếu bảng vừa được sửa trong code
+                          const finalQuestions = newResult.map((newQ, idx) => {
+                            const oldQ = parsedQuestions[idx];
+                            let nextPreview = oldQ?.image_preview || null;
+                            if (newQ.tabular_codes?.length > 0 && (!newQ.tikz_codes || newQ.tikz_codes.length === 0)) {
+                              const freshTablePng = renderLatexTableToPng(newQ.tabular_codes[0]);
+                              if (freshTablePng) nextPreview = freshTablePng;
+                            }
+                            return {
+                              ...newQ,
+                              image_file: oldQ?.image_file || null,
+                              image_preview: nextPreview,
+                            };
+                          });
+
+                          setParsedQuestions(finalQuestions);
+                          setScanSummary(buildScanSummary(finalQuestions));
+                          if (activeQuestionIndex !== null) {
+                            const updatedLoc = locateQuestionInTex(rawTexCode, activeQuestionIndex);
+                            if (updatedLoc) {
+                              setActiveLine(updatedLoc.startLine);
+                              setActiveCodeRange({
+                                startLine: updatedLoc.startLine,
+                                endLine: updatedLoc.endLine,
+                                focusLine: updatedLoc.startLine,
+                              });
+                            }
+                          }
+                        }}
+                        className="bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors shadow-sm flex items-center gap-1.5 shrink-0"
+                      >
+                        <UploadCloud size={14}/> Dịch lại Code
+                      </button>
                     </div>
-                  ))}
-                </div>
 
-                {/* KHUNG EDITOR MỚI CÓ ĐÁNH MÀU CHỮ */}
-                <div 
-                  id="editor-scroll-container"
-                  className="flex-1 overflow-auto custom-scrollbar relative"
-                  onScroll={(e) => { 
-                    // Đồng bộ cuộn chuột giữa code và số dòng
-                    if(lineNumbersRef.current) lineNumbersRef.current.scrollTop = e.target.scrollTop; 
-                  }}
-                >
-                <Editor
-                    value={rawTexCode}
-                    onValueChange={code => setRawTexCode(code)}
-                    highlight={code => Prism.highlight(code, Prism.languages.latex, 'latex')}
-                    padding={16}
-                    style={{
-                      fontFamily: 'Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace',
-                      fontSize: 13,
-                      minHeight: '100%',
-                      lineHeight: '1.6',
-                      backgroundColor: '#ffffff',
-                      whiteSpace: 'pre',        // 🔥 BẮT BUỘC: Ép code nằm trên 1 đường thẳng ngang
-                      overflowWrap: 'normal'    // 🔥 BẮT BUỘC: Không cho tự động rớt dòng
-                    }}
-                    textareaClassName="focus:outline-none"
-                  />
+                    {/* Thanh điều khiển nhảy câu + chuyển chế độ Toàn bộ file / Tách riêng 1 câu */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={activeQuestionIndex === null ? '' : String(activeQuestionIndex)}
+                          onChange={(e) => {
+                            if (e.target.value !== '') {
+                              jumpToQuestionInCode(Number(e.target.value), 'question');
+                            }
+                          }}
+                          className="bg-white border border-[#5F9EA0]/45 rounded-lg px-2 py-1 text-xs font-bold text-[#255456] outline-none focus:border-[#008B8B]"
+                          title="Chọn nhanh câu để nhảy thẳng đến dòng code tương ứng"
+                        >
+                          <option value="">Nhảy nhanh câu...</option>
+                          {parsedQuestions.map((pq, idx) => (
+                            <option key={idx} value={String(idx)}>
+                              Câu {pq.id}{(pq.tikz_codes?.length || pq.tabular_codes?.length) ? ' 🖼️' : ''}
+                            </option>
+                          ))}
+                        </select>
+
+                        {activeQuestionIndex !== null && (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={activeQuestionIndex <= 0}
+                              onClick={() => jumpToQuestionInCode(activeQuestionIndex - 1, 'question')}
+                              className="px-2 py-1 bg-white hover:bg-[#AFEEEE]/40 border border-[#5F9EA0]/40 rounded-lg text-[11px] font-bold text-[#255456] disabled:opacity-40"
+                              title="Câu trước"
+                            >
+                              ◀
+                            </button>
+                            <button
+                              type="button"
+                              disabled={activeQuestionIndex >= parsedQuestions.length - 1}
+                              onClick={() => jumpToQuestionInCode(activeQuestionIndex + 1, 'question')}
+                              className="px-2 py-1 bg-white hover:bg-[#AFEEEE]/40 border border-[#5F9EA0]/40 rounded-lg text-[11px] font-bold text-[#255456] disabled:opacity-40"
+                              title="Câu sau"
+                            >
+                              ▶
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="inline-flex bg-white/80 p-0.5 rounded-lg border border-[#48D1CC]/50 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeQuestionIndex !== null) {
+                              jumpToQuestionInCode(activeQuestionIndex, 'question', 'full');
+                            } else {
+                              setEditorScope('full');
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-md transition-colors ${
+                            !isSingleScope ? 'bg-[#008B8B] text-white' : 'text-[#367588] hover:text-[#255456]'
+                          }`}
+                        >
+                          Toàn bộ file
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetIdx = activeQuestionIndex !== null ? activeQuestionIndex : 0;
+                            jumpToQuestionInCode(targetIdx, 'question', 'single');
+                          }}
+                          className={`px-2.5 py-1 rounded-md transition-colors ${
+                            isSingleScope ? 'bg-[#008B8B] text-white' : 'text-[#367588] hover:text-[#255456]'
+                          }`}
+                          title="Chỉ hiện riêng đoạn code của 1 câu đang chọn để sửa không bao giờ nhầm"
+                        >
+                          🎯 Chỉ câu đang chọn
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* KHU VỰC CODE: 1 DÒNG FILE = ĐÚNG 1 DÒNG 22PX (KHÔNG BAO GIỜ RỚT DÒNG GÂY LỆCH) */}
+                  <div className="flex flex-1 overflow-hidden bg-white relative">
+                    <div
+                      ref={lineNumbersRef}
+                      className="w-14 bg-[#F4FAFA] border-r border-[#AFEEEE]/60 text-right py-4 text-[#5F9EA0] font-mono text-[13px] select-none overflow-hidden shrink-0"
+                    >
+                      {displayedLines.map((_, idx) => {
+                        const realLineIdx = baseLineNumber + idx;
+                        const isFocusLine = activeLine === realLineIdx;
+                        const isInActiveBlock =
+                          activeCodeRange &&
+                          realLineIdx >= activeCodeRange.startLine &&
+                          realLineIdx <= activeCodeRange.endLine;
+                        return (
+                          <div
+                            key={realLineIdx}
+                            style={{ height: `${CODE_LINE_HEIGHT}px`, lineHeight: `${CODE_LINE_HEIGHT}px` }}
+                            className={`flex items-center justify-end gap-1 pr-2 ${
+                              isFocusLine
+                                ? 'text-white bg-[#008B8B] font-black'
+                                : isInActiveBlock
+                                ? 'text-[#007575] bg-[#AFEEEE]/45 font-bold'
+                                : ''
+                            }`}
+                          >
+                            {isFocusLine && <span className="text-[9px]">▶</span>}
+                            <span>{realLineIdx + 1}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      id="editor-scroll-container"
+                      ref={editorScrollRef}
+                      className="flex-1 overflow-auto custom-scrollbar relative bg-white"
+                      onScroll={(e) => {
+                        if (lineNumbersRef.current) {
+                          lineNumbersRef.current.scrollTop = e.target.scrollTop;
+                        }
+                      }}
+                    >
+                      <div className="relative" style={{ width: 'max-content', minWidth: '100%' }}>
+                        {activeCodeRange && (
+                          <>
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute left-0 right-0 bg-[#AFEEEE]/25 border-l-4 border-[#008B8B]/75"
+                              style={{
+                                top: `${
+                                  16 +
+                                  Math.max(0, activeCodeRange.startLine - baseLineNumber) *
+                                    CODE_LINE_HEIGHT
+                                }px`,
+                                height: `${
+                                  Math.max(1, activeCodeRange.endLine - activeCodeRange.startLine + 1) *
+                                  CODE_LINE_HEIGHT
+                                }px`,
+                                zIndex: 0,
+                              }}
+                            />
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute left-0 right-0 bg-[#7FFFD4]/45"
+                              style={{
+                                top: `${
+                                  16 +
+                                  Math.max(0, activeCodeRange.focusLine - baseLineNumber) *
+                                    CODE_LINE_HEIGHT
+                                }px`,
+                                height: `${CODE_LINE_HEIGHT}px`,
+                                zIndex: 0,
+                              }}
+                            />
+                          </>
+                        )}
+
+                        <Editor
+                          className="tex-no-wrap-editor"
+                          value={displayedCode}
+                          onValueChange={(code) => {
+                            const norm = code.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+                            if (isSingleScope) {
+                              handleSingleQuestionCodeChange(norm);
+                            } else {
+                              setRawTexCode(norm);
+                            }
+                          }}
+                          highlight={(code) => Prism.highlight(code, Prism.languages.latex, 'latex')}
+                          padding={16}
+                          style={{
+                            fontFamily: 'Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace',
+                            fontSize: 13,
+                            minHeight: '100%',
+                            lineHeight: `${CODE_LINE_HEIGHT}px`,
+                            backgroundColor: 'transparent',
+                            position: 'relative',
+                            zIndex: 1,
+                          }}
+                          textareaClassName="focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
+              );
+            })()}
           </>
         ) : (
           /* ========================================================================= */
@@ -1510,7 +2471,7 @@ const SmartUpload = () => {
                 <>
                   <div className="border-b border-[#AFEEEE]/60 p-3 flex justify-between items-center z-10 bg-white rounded-t-2xl">
                     <span className="font-bold text-[#007575] bg-[#AFEEEE]/45 px-3 py-1 rounded truncate max-w-[300px]">{file.name}</span>
-                    <button onClick={handleRemoveFile} className="text-red-500 font-bold flex items-center gap-1 hover:bg-red-50 px-2 py-1 rounded"><X size={16}/> Gỡ</button>
+                    <button type="button" onClick={() => handleRemoveFile(false)} className="text-red-500 font-bold flex items-center gap-1 hover:bg-red-50 px-2 py-1 rounded"><X size={16}/> Gỡ</button>
                   </div>
                   <div className="flex-1 bg-[#F4FAFA] flex items-center justify-center relative rounded-b-2xl overflow-hidden">
                     {fileType === 'pdf' ? <iframe src={previewUrl} className="w-full h-full border-none" /> :
@@ -1809,11 +2770,21 @@ const SmartUpload = () => {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-black text-[#255456]">
                   <Sparkles size={16} className="text-[#008B8B] animate-pulse" />
-                  Đang quét ảnh TikZ...
+                  Đang quét ảnh TikZ & Bảng biểu...
                 </div>
-                <span className="text-xs font-black text-[#008B8B]">
-                  {scanProgress.current}/{scanProgress.total}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-[#008B8B]">
+                    {scanProgress.current}/{scanProgress.total}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleStopActiveScan}
+                    className="px-2 py-0.5 rounded-md bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 text-[10px] font-black transition-colors"
+                    title="Dừng quét ngay (vẫn giữ các câu & ảnh đã quét xong)"
+                  >
+                    Dừng quét
+                  </button>
+                </div>
               </div>
               <div className="w-full h-2 bg-[#AFEEEE]/50 rounded-full overflow-hidden">
                 <div
@@ -1824,7 +2795,7 @@ const SmartUpload = () => {
                 />
               </div>
               <p className="text-[11px] text-[#5F9EA0] font-medium">
-                Đang render hình vẽ từ file .tex, bảng tổng kết sẽ hiển thị ngay khi hoàn tất.
+                {scanProgress.phase || 'Đang tạo ảnh hình vẽ TikZ (2 luồng ổn định) và chuyển bảng số liệu thành ảnh PNG...'}
               </p>
             </div>
           ) : scanSummary ? (
@@ -1875,17 +2846,27 @@ const SmartUpload = () => {
                   </div>
                 </div>
 
-                {/* Số câu có ảnh */}
+                {/* Số câu có ảnh (gồm cả TikZ + Bảng biểu đã chuyển thành ảnh) */}
                 <div className="bg-[#AFEEEE]/25 border border-[#48D1CC]/50 rounded-xl px-3 py-2 flex items-start gap-2.5">
                   <ImageIcon size={16} className="text-[#008B8B] shrink-0 mt-0.5" />
                   <div className="text-xs text-[#255456] leading-snug">
                     <div className="font-bold">
                       Câu có ảnh:{' '}
                       <span className="text-[#008B8B] font-black">
-                        {scanSummary.tikzTotal > 0
-                          ? `${scanSummary.tikzSuccess}/${scanSummary.tikzTotal} ảnh TikZ`
+                        {scanSummary.mediaTotal > 0
+                          ? `${scanSummary.mediaSuccess}/${scanSummary.mediaTotal} câu`
                           : `${scanSummary.imageCount} câu`}
                       </span>
+                      {(scanSummary.tikzTotal > 0 || scanSummary.tableTotal > 0) && (
+                        <span className="text-[11px] font-semibold text-[#006D5B]">
+                          {' '}
+                          ({scanSummary.tikzSuccess}/{scanSummary.tikzTotal} TikZ
+                          {scanSummary.tableTotal > 0
+                            ? ` • ${scanSummary.tableSuccess}/${scanSummary.tableTotal} bảng ảnh`
+                            : ''}
+                          )
+                        </span>
+                      )}
                     </div>
                     {scanSummary.imageQuestionNums.length > 0 && (
                       <div className="text-[11px] text-[#367588] mt-0.5">
@@ -1893,22 +2874,42 @@ const SmartUpload = () => {
                       </div>
                     )}
                     {scanSummary.tikzFailedNums.length > 0 && (
-                      <div className="text-[11px] text-red-600 font-bold mt-0.5">
-                        Lỗi render TikZ: Câu {scanSummary.tikzFailedNums.join(', ')}
+                      <div className="mt-1.5 space-y-1.5">
+                        <div className="text-[11px] text-red-600 font-bold flex flex-wrap items-center gap-1">
+                          <span>Lỗi render:</span>
+                          {scanSummary.tikzFailedNums.map((num) => (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => jumpToQuestionInCode(num - 1, 'media')}
+                              title={scanSummary.failedReasons?.[num] || 'Bấm để nhảy tới code TikZ của câu này'}
+                              className="px-1.5 py-0.5 rounded bg-red-50 hover:bg-red-600 text-red-700 hover:text-white border border-red-200 text-[10px] font-black transition-colors"
+                            >
+                              Câu {num}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleRetryFailedMedia}
+                          className="w-full py-1.5 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-black flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                        >
+                          🔄 Quét lại chỉ {scanSummary.tikzFailedNums.length} câu lỗi
+                        </button>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Cảnh báo bảng biểu & ký tự lỗi nếu có */}
-                {(scanSummary.tableQuestionNums.length > 0 || scanSummary.corruptedQuestionNums.length > 0) && (
+                {/* Cảnh báo bảng chưa chuyển được & ký tự lỗi nếu có */}
+                {(scanSummary.unresolvedTableNums.length > 0 || scanSummary.corruptedQuestionNums.length > 0) && (
                   <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900 space-y-1">
-                    {scanSummary.tableQuestionNums.length > 0 && (
+                    {scanSummary.unresolvedTableNums.length > 0 && (
                       <div className="flex items-start gap-1.5">
                         <AlertCircle size={13} className="text-amber-600 shrink-0 mt-0.5" />
                         <span>
-                          <strong>{scanSummary.tableQuestionNums.length} câu có bảng biểu</strong>{' '}
-                          (Câu {scanSummary.tableQuestionNums.join(', ')}) — nhớ kiểm tra/đính kèm ảnh bảng.
+                          <strong>{scanSummary.unresolvedTableNums.length} câu có bảng chưa chuyển được ảnh</strong>{' '}
+                          (Câu {scanSummary.unresolvedTableNums.join(', ')}) — hãy bấm <em>Quét ảnh TikZ & Bảng</em>.
                         </span>
                       </div>
                     )}

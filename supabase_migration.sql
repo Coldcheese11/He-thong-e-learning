@@ -196,3 +196,33 @@ CREATE INDEX IF NOT EXISTS idx_exam_folders_teacher_id
 
 ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES public.exam_folders(id) ON DELETE SET NULL;
 ALTER TABLE public.exam_folders DISABLE ROW LEVEL SECURITY;
+
+-- 17. Quyền xem đáp án sau khi thi cho học sinh (immediate | after_class_done | min_score)
+ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS answer_view_mode text DEFAULT 'immediate';
+ALTER TABLE public.exams ADD COLUMN IF NOT EXISTS answer_min_score numeric DEFAULT 5;
+
+
+-- ============================================================================
+-- 18. INDEX TỐI ƯU HIỆU NĂNG CHO 1.000+ HỌC SINH TRUY CẬP & THI CÙNG LÚC
+-- Chạy an toàn nhiều lần (IF NOT EXISTS), tăng tốc mạnh khi vào thi & nộp bài đồng loạt
+-- ============================================================================
+CREATE INDEX IF NOT EXISTS idx_student_attempts_exam_student
+  ON public.student_attempts (exam_id, student_id, end_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_student_attempts_exam_endtime
+  ON public.student_attempts (exam_id, end_time DESC);
+
+CREATE INDEX IF NOT EXISTS idx_exam_questions_exam_order
+  ON public.exam_questions (exam_id, question_order ASC);
+
+CREATE INDEX IF NOT EXISTS idx_exam_assignments_exam_class
+  ON public.exam_assignments (exam_id, class_id);
+
+CREATE INDEX IF NOT EXISTS idx_class_members_student_class
+  ON public.class_members (student_id, class_id);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_recipient_created
+  ON public.notifications (recipient_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_community_comments_post_created
+  ON public.community_comments (post_id, created_at ASC);

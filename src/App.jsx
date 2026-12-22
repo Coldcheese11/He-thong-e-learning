@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import OnlineStatusWidget from './components/OnlineStatusWidget';
@@ -8,39 +8,45 @@ import {
   loadAndApplySiteThemeFromSupabase,
 } from './utils/siteTheme';
 
-// Layout chung cho toàn bộ cổng Onl-Learning (Navbar 1 dòng + Footer)
+// Giữ MainLayout & Home tải tức thì để Trang Chủ mở nhanh nhất có thể
 import MainLayout from './layouts/MainLayout';
-// Layout chung cho khu vực Giáo viên
-import AdminLayout from './layouts/AdminLayout';
-
-// Các trang cổng Onl-Learning tách biệt rõ ràng
 import Home from './pages/Home';
-import TeacherDetail from './pages/TeacherDetail';
-import Courses from './pages/Courses';
-import CourseDetail from './pages/CourseDetail';
-import PracticeExams from './pages/PracticeExams';
-import MyClasses from './pages/MyClasses';
-import Community from './pages/Community';
-import Profile from './pages/Profile';
-import Auth from './pages/Auth';
-import JoinClass from './pages/JoinClass';
 
-// Phòng thi, kết quả, bảng tin lớp
-import Quiz from './pages/Quiz';
-import Result from './pages/Result';
-import Classroom from './pages/Classroom';
+// Tách code (Code-Splitting) tất cả các trang con & trang Giáo viên / Phòng thi
+// Giúp học sinh không phải tải cả bộ thư viện nặng (BlockNote, Mantine, Mammoth, PDF Viewer, Prism...)
+const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
+const TeacherDetail = lazy(() => import('./pages/TeacherDetail'));
+const Courses = lazy(() => import('./pages/Courses'));
+const CourseDetail = lazy(() => import('./pages/CourseDetail'));
+const PracticeExams = lazy(() => import('./pages/PracticeExams'));
+const MyClasses = lazy(() => import('./pages/MyClasses'));
+const Community = lazy(() => import('./pages/Community'));
+const Profile = lazy(() => import('./pages/Profile'));
+const Auth = lazy(() => import('./pages/Auth'));
+const JoinClass = lazy(() => import('./pages/JoinClass'));
 
-// Cổng Quản trị tối cao (chỉ SuperAdmin)
-import SuperAdmin from './pages/SuperAdmin';
+const Quiz = lazy(() => import('./pages/Quiz'));
+const Result = lazy(() => import('./pages/Result'));
+const Classroom = lazy(() => import('./pages/Classroom'));
 
-// Khu vực Giáo viên
-import Admin from './pages/Admin';
-import AdminCourses from './pages/AdminCourses';
-import AdminExams from './pages/AdminExams';
-import SmartUpload from './pages/SmartUpload';
-import AdminScoreBoard from './pages/AdminScoreBoard';
-import AdminLibrary from './pages/AdminLibrary';
-import AdminClasses from './pages/AdminClasses';
+const SuperAdmin = lazy(() => import('./pages/SuperAdmin'));
+
+const Admin = lazy(() => import('./pages/Admin'));
+const AdminCourses = lazy(() => import('./pages/AdminCourses'));
+const AdminExams = lazy(() => import('./pages/AdminExams'));
+const SmartUpload = lazy(() => import('./pages/SmartUpload'));
+const AdminScoreBoard = lazy(() => import('./pages/AdminScoreBoard'));
+const AdminLibrary = lazy(() => import('./pages/AdminLibrary'));
+const AdminClasses = lazy(() => import('./pages/AdminClasses'));
+
+function RouteLoader() {
+  return (
+    <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-8 text-[#008B8B]">
+      <div className="w-10 h-10 rounded-full border-4 border-[#AFEEEE] border-t-[#008B8B] animate-spin" />
+      <p className="text-sm font-bold">Đang tải trang...</p>
+    </div>
+  );
+}
 
 function PresenceOverlay() {
   const location = useLocation();
@@ -69,42 +75,44 @@ function App() {
   return (
     <BrowserRouter>
       <PresenceOverlay />
-      <Routes>
-        {/* --- CỔNG CHÍNH ONL-LEARNING (CÓ NAVBAR 1 HÀNG & FOOTER CHUYÊN NGHIỆP) --- */}
-        <Route element={<MainLayout />}>
-          <Route path="/" element={<Home />} />
-          <Route path="/teachers/:id" element={<TeacherDetail />} />
-          <Route path="/courses" element={<Courses />} />
-          <Route path="/courses/:id" element={<CourseDetail />} />
-          <Route path="/exams" element={<PracticeExams />} />
-          <Route path="/dashboard" element={<PracticeExams />} />
-          <Route path="/my-classes" element={<MyClasses />} />
-          <Route path="/community" element={<Community />} />
-          <Route path="/profile" element={<Profile />} />
-          <Route path="/auth" element={<Auth />} />
-          <Route path="/join/:inviteCode" element={<JoinClass />} />
-          <Route path="*" element={<Home />} />
-        </Route>
+      <Suspense fallback={<RouteLoader />}>
+        <Routes>
+          {/* --- CỔNG CHÍNH ONL-LEARNING (CÓ NAVBAR 1 HÀNG & FOOTER CHUYÊN NGHIỆP) --- */}
+          <Route element={<MainLayout />}>
+            <Route path="/" element={<Home />} />
+            <Route path="/teachers/:id" element={<TeacherDetail />} />
+            <Route path="/courses" element={<Courses />} />
+            <Route path="/courses/:id" element={<CourseDetail />} />
+            <Route path="/exams" element={<PracticeExams />} />
+            <Route path="/dashboard" element={<PracticeExams />} />
+            <Route path="/my-classes" element={<MyClasses />} />
+            <Route path="/community" element={<Community />} />
+            <Route path="/profile" element={<Profile />} />
+            <Route path="/auth" element={<Auth />} />
+            <Route path="/join/:inviteCode" element={<JoinClass />} />
+            <Route path="*" element={<Home />} />
+          </Route>
 
-        {/* --- PHÒNG THI, KẾT QUẢ & LỚP HỌC CHI TIẾT --- */}
-        <Route path="/quiz/:id" element={<Quiz />} />
-        <Route path="/result" element={<Result />} />
-        <Route path="/classroom/:id" element={<Classroom />} />
+          {/* --- PHÒNG THI, KẾT QUẢ & LỚP HỌC CHI TIẾT --- */}
+          <Route path="/quiz/:id" element={<Quiz />} />
+          <Route path="/result" element={<Result />} />
+          <Route path="/classroom/:id" element={<Classroom />} />
 
-        {/* --- KHU VỰC QUYỀN LỰC NHẤT (CHỈ SUPER ADMIN) --- */}
-        <Route path="/super-admin" element={<SuperAdmin />} />
+          {/* --- KHU VỰC QUYỀN LỰC NHẤT (CHỈ SUPER ADMIN) --- */}
+          <Route path="/super-admin" element={<SuperAdmin />} />
 
-        {/* --- KHU VỰC CỦA GIÁO VIÊN (Được bọc bởi AdminLayout) --- */}
-        <Route path="/admin" element={<AdminLayout />}>
-          <Route index element={<Admin />} />
-          <Route path="courses" element={<AdminCourses />} />
-          <Route path="exams" element={<AdminExams />} />
-          <Route path="smart-upload" element={<SmartUpload />} />
-          <Route path="scores" element={<AdminScoreBoard />} />
-          <Route path="library" element={<AdminLibrary />} />
-          <Route path="classes" element={<AdminClasses />} />
-        </Route>
-      </Routes>
+          {/* --- KHU VỰC CỦA GIÁO VIÊN (Được bọc bởi AdminLayout) --- */}
+          <Route path="/admin" element={<AdminLayout />}>
+            <Route index element={<Admin />} />
+            <Route path="courses" element={<AdminCourses />} />
+            <Route path="exams" element={<AdminExams />} />
+            <Route path="smart-upload" element={<SmartUpload />} />
+            <Route path="scores" element={<AdminScoreBoard />} />
+            <Route path="library" element={<AdminLibrary />} />
+            <Route path="classes" element={<AdminClasses />} />
+          </Route>
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

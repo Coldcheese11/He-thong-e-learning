@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BookOpen,
@@ -14,16 +14,21 @@ import {
   FileText,
   Eye,
   ExternalLink,
-  AlertCircle,
   CheckCircle2,
   Cloud,
   HardDrive,
+  Folder,
+  FolderOpen,
 } from 'lucide-react';
 import {
   COURSE_CATEGORIES,
   COURSE_GRADES,
   getTeachers,
 } from '../data/platformStore';
+import {
+  GRADE_BUCKETS,
+  normalizeGradeId,
+} from '../utils/gradeHierarchy';
 import {
   fetchAllCoursesMerged,
   fetchAllLessons,
@@ -91,7 +96,6 @@ export default function AdminCourses() {
   const [activeTab, setActiveTab] = useState('lessons'); // 'courses' | 'lessons'
   const [courses, setCourses] = useState([]);
   const [lessons, setLessons] = useState([]);
-  const [supabaseReady, setSupabaseReady] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -107,6 +111,7 @@ export default function AdminCourses() {
   const [newImageUrl, setNewImageUrl] = useState('');
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [selectedGradeFolder, setSelectedGradeFolder] = useState('all'); // 'all' | '10' | '11' | '12' | 'other'
   const [filterCourseId, setFilterCourseId] = useState('all');
 
   // Modal xem trước bài giảng (giống hệt học sinh xem)
@@ -120,7 +125,6 @@ export default function AdminCourses() {
     ]);
     setCourses(courseRes.courses);
     setLessons(lessonRes.lessons);
-    setSupabaseReady(Boolean(courseRes.supabaseReady && lessonRes.supabaseReady));
     setLoading(false);
   };
 
@@ -175,15 +179,11 @@ export default function AdminCourses() {
     if (!courseForm.title.trim()) return alert('Vui lòng nhập tên khóa học!');
     setSaving(true);
     try {
-      const res = await upsertCourseRecord(courseForm, editingCourse);
+      await upsertCourseRecord(courseForm, editingCourse);
       setEditingCourse(null);
       setCourseForm(createEmptyCourseForm(defaultTeacher));
       await loadAll();
-      flashBanner(
-        res.savedToSupabase
-          ? '✅ Đã lưu khóa học lên Supabase! Học sinh trên mọi thiết bị có thể xem ngay.'
-          : '✅ Đã lưu khóa học cục bộ (hãy chạy supabase_migration.sql để đồng bộ nhiều máy).'
-      );
+      flashBanner('✅ Đã lưu khóa học thành công! Học sinh có thể xem ngay.');
     } catch (err) {
       alert('Lỗi lưu khóa học: ' + err.message);
     } finally {
@@ -349,11 +349,7 @@ export default function AdminCourses() {
       setEditingLesson(null);
       setLessonForm(createEmptyLessonForm(defaultTeacher, lessonForm.course_id));
       await loadAll();
-      flashBanner(
-        res.savedToSupabase
-          ? '✅ Đã lưu bài giảng lên Supabase! Học sinh vào Khóa học hoặc Trang Giáo viên sẽ xem được ngay.'
-          : '✅ Đã lưu bài giảng cục bộ (chạy supabase_migration.sql để đồng bộ nhiều thiết bị).'
-      );
+      flashBanner('✅ Đã lưu bài giảng thành công! Học sinh vào Khóa học hoặc Trang Giáo viên sẽ xem được ngay.');
     } catch (err) {
       alert('Lỗi lưu bài giảng: ' + err.message);
     } finally {
@@ -389,10 +385,35 @@ export default function AdminCourses() {
     flashBanner('🗑️ Đã xóa bài giảng.');
   };
 
-  const filteredLessons =
-    filterCourseId === 'all'
-      ? lessons
-      : lessons.filter((l) => String(l.course_id || '') === String(filterCourseId));
+  const courseGradeCounts = useMemo(() => {
+    const counts = { all: courses.length, '10': 0, '11': 0, '12': 0, other: 0 };
+    for (const c of courses) {
+      const g = normalizeGradeId(c.grade || c.title);
+      counts[g] = (counts[g] || 0) + 1;
+    }
+    return counts;
+  }, [courses]);
+
+  const filteredCourses = useMemo(() => {
+    if (selectedGradeFolder === 'all') return courses;
+    return courses.filter((c) => normalizeGradeId(c.grade || c.title) === selectedGradeFolder);
+  }, [courses, selectedGradeFolder]);
+
+  const allowedCourseIdsByGrade = useMemo(
+    () => new Set(filteredCourses.map((c) => String(c.id))),
+    [filteredCourses]
+  );
+
+  const filteredLessons = lessons.filter((l) => {
+    if (selectedGradeFolder !== 'all') {
+      if (l.course_id && !allowedCourseIdsByGrade.has(String(l.course_id))) return false;
+      if (!l.course_id && normalizeGradeId(l.title) !== selectedGradeFolder) return false;
+    }
+    if (filterCourseId !== 'all' && String(l.course_id || '') !== String(filterCourseId)) {
+      return false;
+    }
+    return true;
+  });
 
   const courseNameById = (cid) => {
     if (!cid) return 'Bài giảng tự do (Trang Giáo viên)';
@@ -437,22 +458,68 @@ export default function AdminCourses() {
         </div>
       </div>
 
-      {/* CẢNH BÁO NẾU CHƯA CHẠY SQL MIGRATION */}
-      {!supabaseReady && !loading && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-sm text-amber-900">
-          <AlertCircle size={20} className="text-amber-600 shrink-0 mt-0.5" />
-          <div>
-            <strong>Chế độ lưu tạm cục bộ:</strong> Bảng <code>courses</code> / <code>course_lessons</code> chưa được tạo trên Supabase. Hãy mở file <code>supabase_migration.sql</code> ở thư mục gốc dự án và chạy 1 lần trong <strong>Supabase SQL Editor</strong> để đồng bộ khóa học & bài giảng sang mọi máy của học sinh!
-          </div>
-        </div>
-      )}
-
       {/* THÔNG BÁO THÀNH CÔNG */}
       {statusBanner && (
         <div className="bg-[#7FFFD4]/25 border border-[#20B2AA] text-[#006D5B] rounded-2xl px-4 py-3 text-sm font-bold flex items-center gap-2">
           <CheckCircle2 size={18} /> {statusBanner}
         </div>
       )}
+
+      {/* THƯ MỤC KHỐI LỚP: KHỐI 10 / KHỐI 11 / KHỐI 12 / ĐGNL -> KHÓA HỌC -> BÀI GIẢNG */}
+      <div className="bg-white/95 rounded-2xl border border-[#AFEEEE] p-4 space-y-2.5 shadow-xs">
+        <div className="text-[11px] font-black uppercase tracking-wider text-[#5F9EA0]">
+          Thư mục Khối lớp (Khối 10 / 11 / 12 → Khóa học → Bài giảng)
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedGradeFolder('all');
+              setFilterCourseId('all');
+            }}
+            className={`px-3 py-2.5 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-2 ${
+              selectedGradeFolder === 'all'
+                ? 'bg-[#AFEEEE]/45 border-[#008B8B] text-[#006D5B] shadow-xs'
+                : 'bg-[#FAFDFD] border-[#AFEEEE]/60 text-[#367588] hover:border-[#48D1CC]'
+            }`}
+          >
+            <span className="font-black text-xs truncate">📁 Tất cả khối</span>
+            <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-white text-[#007575]">
+              {courseGradeCounts.all}
+            </span>
+          </button>
+          {GRADE_BUCKETS.map((g) => {
+            const active = selectedGradeFolder === g.id;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => {
+                  setSelectedGradeFolder(g.id);
+                  setFilterCourseId('all');
+                }}
+                className={`px-3 py-2.5 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-2 ${
+                  active
+                    ? 'bg-[#AFEEEE]/50 border-[#008B8B] text-[#006D5B] shadow-xs'
+                    : 'bg-[#FAFDFD] border-[#AFEEEE]/60 text-[#255456] hover:border-[#48D1CC]'
+                }`}
+              >
+                <span className="font-black text-xs truncate inline-flex items-center gap-1.5">
+                  {active ? (
+                    <FolderOpen size={15} className="text-[#008B8B] shrink-0" />
+                  ) : (
+                    <Folder size={15} className="text-[#5F9EA0] shrink-0" />
+                  )}
+                  <span className="truncate">{g.label}</span>
+                </span>
+                <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-white text-[#007575]">
+                  {courseGradeCounts[g.id] || 0}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* ================================================================= */}
       {/* TAB 1: QUẢN LÝ BÀI GIẢNG ĐA PHƯƠNG TIỆN                            */}
@@ -1130,9 +1197,9 @@ export default function AdminCourses() {
             </div>
           </form>
 
-          {/* DANH SÁCH KHÓA HỌC */}
+          {/* DANH SÁCH KHÓA HỌC THEO KHỐI ĐÃ CHỌN */}
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {courses.slice(0, 24).map((course) => {
+            {filteredCourses.slice(0, 24).map((course) => {
               const attachedCount = lessons.filter(
                 (l) => String(l.course_id) === String(course.id)
               ).length;

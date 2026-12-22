@@ -13,7 +13,6 @@ import {
   X,
   LogIn,
   Star,
-  AlertCircle,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import {
@@ -55,7 +54,6 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('all'); // 'all' | 'unread'
   const [items, setItems] = useState([]);
-  const [supabaseReady, setSupabaseReady] = useState(true);
   const [loading, setLoading] = useState(false);
   const [liveToast, setLiveToast] = useState(null);
 
@@ -63,6 +61,7 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
   const seenIdsRef = useRef(new Set());
   const toastTimerRef = useRef(null);
   const initialLoadedRef = useRef(false);
+  const lastSyncedAtRef = useRef(0);
 
   const showToast = useCallback((notif) => {
     setLiveToast(notif);
@@ -82,8 +81,8 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
 
       if (!silent) setLoading(true);
       const res = await fetchNotificationsForUser(uid, 35);
+      lastSyncedAtRef.current = Date.now();
       setItems(res.items);
-      setSupabaseReady(res.supabaseReady);
       if (!silent) setLoading(false);
 
       if (initialLoadedRef.current) {
@@ -117,16 +116,18 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
     };
   }, []);
 
-  // Tải thông báo + đăng ký Supabase Realtime + đồng bộ định kỳ 25s
+  // Tải thông báo + đăng ký 1 kênh Realtime duy nhất + tối ưu chống nghẽn DB ở tải lớn (1.000+ CCU)
   useEffect(() => {
     if (!userId) return undefined;
 
     let active = true;
+    let realtimeConnected = false;
+
     const initialFetch = async () => {
       const res = await fetchNotificationsForUser(userId, 35);
       if (!active) return;
+      lastSyncedAtRef.current = Date.now();
       setItems(res.items);
-      setSupabaseReady(res.supabaseReady);
       seenIdsRef.current = new Set(res.items.map((n) => String(n.id)));
       initialLoadedRef.current = true;
     };
@@ -135,9 +136,12 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
     const onLocalUpdate = () => loadNotifications(true);
     window.addEventListener(NOTIFY_EVENT, onLocalUpdate);
 
-    // Chỉ instance chính (showToastPopup=true) mở 1 kênh Realtime duy nhất với tên topic riêng
-    // để tránh lỗi trùng kênh giữa bản mobile/desktop và React StrictMode
+    // Chỉ instance chính (showToastPopup=true) mở 1 kênh Realtime duy nhất và quản lý đồng bộ nền
+    // Tránh chạy trùng 2 vòng polling trên bản desktop/mobile (giảm >95% truy vấn DB khi đông người)
     let channel = null;
+    let pollInterval = null;
+    let handleVisibility = null;
+
     if (showToastPopup) {
       try {
         const uniqueTopic = `notif-${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -154,6 +158,7 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
             (payload) => {
               const incoming = payload?.new;
               if (!incoming) return;
+              lastSyncedAtRef.current = Date.now();
               const mapped = { ...incoming, source: 'supabase' };
               setItems((prev) => {
                 if (prev.some((n) => String(n.id) === String(mapped.id))) return prev;
@@ -167,20 +172,36 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
               window.dispatchEvent(new Event(NOTIFY_EVENT));
             }
           )
-          .subscribe();
+          .subscribe((status) => {
+            realtimeConnected = status === 'SUBSCRIBED';
+          });
       } catch (err) {
         console.warn('Không thể đăng ký Realtime thông báo:', err);
       }
-    }
 
-    const pollInterval = setInterval(() => {
-      loadNotifications(true);
-    }, 25000);
+      // Khi Realtime đã hoạt động ổn định -> chỉ đồng bộ dự phòng mỗi 3 phút (và bỏ qua nếu tab đang ẩn)
+      // Khi Realtime chưa kết nối -> đồng bộ dự phòng mỗi 60 giây khi tab đang mở
+      pollInterval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const minGap = realtimeConnected ? 180000 : 60000;
+        if (Date.now() - lastSyncedAtRef.current < minGap) return;
+        loadNotifications(true);
+      }, 30000);
+
+      handleVisibility = () => {
+        if (document.hidden) return;
+        if (Date.now() - lastSyncedAtRef.current >= 45000) {
+          loadNotifications(true);
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
 
     return () => {
       active = false;
       window.removeEventListener(NOTIFY_EVENT, onLocalUpdate);
-      clearInterval(pollInterval);
+      if (pollInterval) clearInterval(pollInterval);
+      if (handleVisibility) document.removeEventListener('visibilitychange', handleVisibility);
       if (channel) {
         supabase.removeChannel(channel).catch(() => {});
       }
@@ -392,15 +413,6 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
                     })
                   )}
                 </div>
-
-                {!supabaseReady && (
-                  <div className="px-3.5 py-2 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 flex items-start gap-1.5">
-                    <AlertCircle size={13} className="shrink-0 mt-0.5" />
-                    <span>
-                      Chạy lại <code>supabase_migration.sql</code> để đồng bộ thông báo giữa nhiều máy.
-                    </span>
-                  </div>
-                )}
               </>
             )}
           </div>

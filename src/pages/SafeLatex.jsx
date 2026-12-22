@@ -1,11 +1,26 @@
 import React, { Component } from 'react';
 import 'katex/dist/katex.min.css';
 import katex from 'katex';
+import {
+  readBalancedBraces,
+  replaceCommandBalanced,
+  cleanProseOutsideMath,
+  normalizeVietnameseMathMacros,
+  repairLegacyBrokenFractions,
+  findClosingInlineDollar,
+} from '../utils/latexTexParser';
 
 const KATEX_MACROS = {
-  '\\heva': '\\begin{cases} #1 \\end{cases}',
-  '\\hoac': '\\left[\\begin{matrix} #1 \\end{matrix}\\right.',
+  '\\heva': '\\left\\{\\begin{aligned} #1 \\end{aligned}\\right.',
+  '\\hoac': '\\left[\\begin{aligned} #1 \\end{aligned}\\right.',
   '\\vect': '\\overrightarrow{#1}',
+  '\\wideparen': '\\overset{\\frown}{#1}',
+  '\\tg': '\\operatorname{tan}',
+  '\\cotg': '\\operatorname{cot}',
+  '\\arctg': '\\operatorname{arctan}',
+  '\\arccotg': '\\operatorname{arccot}',
+  '\\cosec': '\\operatorname{csc}',
+  '\\degree': '^{\\circ}',
   '\\R': '\\mathbb{R}',
   '\\N': '\\mathbb{N}',
   '\\Z': '\\mathbb{Z}',
@@ -13,16 +28,20 @@ const KATEX_MACROS = {
   '\\C': '\\mathbb{C}',
 };
 
-function fixBrokenDfrac(str) {
-  let res = str.replace(
-    /\\dfrac\s*\{((?:[^{}]|\{[^{}]*\})+?)\s+([^\s{}]+)\}/g,
-    '\\dfrac{$1}{$2}'
-  );
-  res = res.replace(
-    /\\dfrac\s+(\\[a-zA-Z]+\{[^{}]*\}|[a-zA-Z0-9\-.^]+)\s+([a-zA-Z0-9\-.^]+)/g,
-    '\\dfrac{$1}{$2}'
-  );
-  return res;
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderKatexMath(mathStr, displayMode) {
+  return katex.renderToString(mathStr, {
+    throwOnError: false,
+    strict: false,
+    displayMode,
+    macros: KATEX_MACROS,
+  });
 }
 
 function renderInlineLatexToHtml(rawStr) {
@@ -39,19 +58,13 @@ function renderInlineLatexToHtml(rawStr) {
       continue;
     }
 
-    // Khối $$ ... $$
+    // Khối $$ ... $$ (luôn dùng displayMode: true để hỗ trợ \tag{1}, hệ phương trình dài...)
     if (text[i] === '$' && text[i + 1] === '$') {
       const end = text.indexOf('$$', i + 2);
       if (end !== -1) {
         const mathContent = text.slice(i + 2, end).trim();
         try {
-          out.push(
-            katex.renderToString(mathContent, {
-              throwOnError: false,
-              displayMode: mathContent.includes('\\begin{') || mathContent.length > 55,
-              macros: KATEX_MACROS,
-            })
-          );
+          out.push(renderKatexMath(mathContent, true));
         } catch {
           out.push(escapeHtml(`$$${mathContent}$$`));
         }
@@ -60,27 +73,13 @@ function renderInlineLatexToHtml(rawStr) {
       }
     }
 
-    // Khối $ ... $
+    // Khối $ ... $ (hỗ trợ $ lồng bên trong \text{...})
     if (text[i] === '$') {
-      let end = i + 1;
-      while (end < text.length) {
-        if (text[end] === '\\' && text[end + 1] === '$') {
-          end += 2;
-          continue;
-        }
-        if (text[end] === '$') break;
-        end += 1;
-      }
-      if (end < text.length && text[end] === '$') {
+      const end = findClosingInlineDollar(text, i);
+      if (end !== -1) {
         const mathContent = text.slice(i + 1, end);
         try {
-          out.push(
-            katex.renderToString(mathContent, {
-              throwOnError: false,
-              displayMode: false,
-              macros: KATEX_MACROS,
-            })
-          );
+          out.push(renderKatexMath(mathContent, false));
         } catch {
           out.push(escapeHtml(`$${mathContent}$`));
         }
@@ -89,7 +88,6 @@ function renderInlineLatexToHtml(rawStr) {
       }
     }
 
-    // Văn bản thường -> giữ nguyên (nếu không chứa HTML tag sẽ được escape bên ngoài khi cần)
     out.push(text[i]);
     i += 1;
   }
@@ -97,22 +95,17 @@ function renderInlineLatexToHtml(rawStr) {
   return out.join('');
 }
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 function convertLatexTabularToHtml(body) {
   const cleaned = String(body || '')
     .replace(/\\hline/g, '')
     .replace(/\\cline\{[^}]*\}/g, '')
     .replace(/\\toprule|\\midrule|\\bottomrule/g, '')
+    .replace(/\\(?:endfirsthead|endhead|endfoot|endlastfoot)\b/g, '')
+    .replace(/\\caption(?:\[[^\]]*\])?\s*\{[^}]*\}\s*(?:\\\\)?/g, '')
     .trim();
 
   const rawRows = cleaned
-    .split(/\\\\(?:\s*\[[^\]]*\])?/)
+    .split(/\\\\(?:\s*\[[^\]]*\])?|\\tabularnewline/)
     .map((r) => r.trim())
     .filter(Boolean);
 
@@ -120,7 +113,7 @@ function convertLatexTabularToHtml(body) {
 
   const rowsHtml = rawRows
     .map((row, rowIdx) => {
-      const cells = row.split('&').map((cell) => {
+      const cells = row.split(/(?<!\\)&/).map((cell) => {
         let cellText = cell.trim();
         let colSpan = 1;
         const multiMatch = cellText.match(/^\\multicolumn\{(\d+)\}\{[^}]*\}\{([\s\S]*)\}$/);
@@ -154,40 +147,61 @@ function normalizeLatexText(rawText) {
   if (!rawText || typeof rawText !== 'string') return '';
 
   let clean = rawText
-    .replace(/\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}/g, '\n[Hình vẽ minh họa đính kèm]\n')
-    .replace(/\\begin\{center\}([\s\S]*?)\\end\{center\}/g, '$1')
-    .replace(/\\begin\{eqnarray\*?\}/g, '\\begin{aligned}')
-    .replace(/\\end\{eqnarray\*?\}/g, '\\end{aligned}')
-    .replace(/\\begin\{itemchoice\}/g, '\n')
-    .replace(/\\end\{itemchoice\}/g, '')
-    .replace(/\\begin\{itemize\}/g, '\n')
-    .replace(/\\end\{itemize\}/g, '')
-    .replace(/\\itemch\b/g, '\n• ')
-    .replace(/\\item\b/g, '\n• ')
-    .replace(/\\(?:textit|textbf|underline|emph)\s*\{([^{}]*)\}/g, '$1')
-    .replace(/\\immini(?:\[.*?\])?\s*\{([\s\S]*?)\}\s*\{\s*(\[Hình vẽ minh họa đính kèm\])\s*\}/g, '$1\n$2')
-    .replace(/\\immini(?:\[.*?\])?\s*/g, '');
+    .replace(/\r\n?/g, '\n')
+    .split('[[IMAGE]]')
+    .join('\n')
+    .replace(/\\begin\s*\{tikzpicture\}[\s\S]*?\\end\s*\{tikzpicture\}?/g, '\n[Hình vẽ minh họa đính kèm]\n')
+    .replace(/\\begin\s*\{center\}([\s\S]*?)\\end\s*\{center\}/g, '$1')
+    .replace(/\\begin\s*\{itemchoice\}/g, '\n')
+    .replace(/\\end\s*\{itemchoice\}/g, '')
+    .replace(/\\begin\s*\{itemize\}/g, '\n')
+    .replace(/\\end\s*\{itemize\}/g, '')
+    .replace(/\\begin\s*\{enumerate\}/g, '\n')
+    .replace(/\\end\s*\{enumerate\}/g, '')
+    .replace(/\\itemch(?![a-zA-Z])/g, '\n• ')
+    .replace(/\\item(?![a-zA-Z])(?:\s*\[[^\]]*\])?/g, '\n• ');
 
-  // Vá lỗi phân số bị thiếu ngoặc (chạy 2 lượt cho phân số lồng nhau)
-  clean = fixBrokenDfrac(clean);
-  clean = fixBrokenDfrac(clean);
+  // Mở gói \immini[...]{a}{b} bằng đếm ngoặc cân bằng (không bao giờ để sót }{)
+  clean = replaceCommandBalanced(
+    clean,
+    ['immini', 'imminiL', 'imminiR'],
+    2,
+    (a, b) => `${a.trim()}\n${b.trim()}`,
+    true
+  );
+
+  // Chuẩn hóa văn bản ngoài toán học (\\ -> xuống dòng, \lq\lq -> “, \noindent -> '', \textbf -> chữ gọn)
+  clean = cleanProseOutsideMath(clean);
+
+  // Chuẩn hóa macro toán VN (\heva, \hoac, eqnarray, align...) bằng đếm ngoặc cân bằng
+  clean = normalizeVietnameseMathMacros(clean);
+
+  // Vá AN TOÀN các phân số bị hỏng ở dữ liệu cũ (CHỈ vá khi thiếu ngoặc thứ 2, không chạm phân số hợp lệ!)
+  clean = repairLegacyBrokenFractions(clean);
 
   // Chuyển \( ... \) và \[ ... \] về chuẩn $ ... $ và $$ ... $$
   clean = clean.split('\\(').join('$').split('\\)').join('$');
   clean = clean.split('\\[').join('$$').split('\\]').join('$$');
 
-  // Chuyển các bảng LaTeX \begin{tabular}{...}...\end{tabular} thành HTML table đẹp
+  // Chuyển các bảng LaTeX \begin{tabular} / \begin{tabularx} / \begin{longtable} thành bảng HTML đẹp
   clean = clean.replace(
-    /\\begin\{tabular\}(?:\[[^\]]*\])?\{[^}]*\}([\s\S]*?)\\end\{tabular\}/g,
+    /\\begin\s*\{tabularx?\*?\}(?:\s*\[[^\]]*\])?(?:\s*\{[^}]*\})?\s*\{[^}]*\}([\s\S]*?)\\end\s*\{tabularx?\*?\}/g,
+    (_, tableBody) => convertLatexTabularToHtml(tableBody)
+  );
+  clean = clean.replace(
+    /\\begin\s*\{longtable\}(?:\s*\[[^\]]*\])?\s*\{[^}]*\}([\s\S]*?)\\end\s*\{longtable\}/g,
     (_, tableBody) => convertLatexTabularToHtml(tableBody)
   );
 
-  // Loại bỏ dấu ngoặc nhọn thừa bọc cả chuỗi (nhưng giữ nguyên nếu là lệnh LaTeX hoặc tập hợp \{...\})
-  clean = clean.trim();
-  if (clean.startsWith('{') && clean.endsWith('}') && !clean.startsWith('\\{')) {
-    const inner = clean.slice(1, -1).trim();
-    if (inner && !inner.startsWith('\\')) {
-      clean = inner;
+  // Gỡ dấu ngoặc nhọn bọc ngoài thừa duy nhất khi toàn bộ chuỗi nằm trong 1 cặp { ... }
+  clean = clean.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (clean.startsWith('{') && !clean.startsWith('\\{')) {
+    const grp = readBalancedBraces(clean, 0);
+    if (grp && grp.endIndex === clean.length) {
+      const inner = grp.content.trim();
+      if (inner && !inner.startsWith('\\')) {
+        clean = inner;
+      }
     }
   }
 
@@ -198,6 +212,11 @@ class SafeLatex extends Component {
   constructor(props) {
     super(props);
     this.state = { hasError: false };
+  }
+
+  shouldComponentUpdate(nextProps, nextState) {
+    if (this.state.hasError !== nextState.hasError) return true;
+    return nextProps.children !== this.props.children;
   }
 
   static getDerivedStateFromError() {
@@ -220,12 +239,13 @@ class SafeLatex extends Component {
 
     const cleanText = normalizeLatexText(String(rawData));
 
-    // Nếu chứa HTML từ Word/Table đã chuyển đổi -> dịch KaTeX trực tiếp trong chuỗi HTML
+    // Nếu chứa HTML từ Word hoặc Bảng LaTeX đã chuyển đổi -> dịch KaTeX trực tiếp trong chuỗi HTML
     if (looksLikeHtml(cleanText)) {
       const renderedHtml = renderInlineLatexToHtml(cleanText);
       return (
         <span
           className="latex-container-safari inline-block max-w-full align-baseline [&>p]:inline [&_img]:max-h-64 [&_img]:rounded-lg [&_img]:my-2"
+          style={{ whiteSpace: 'pre-wrap' }}
           dangerouslySetInnerHTML={{ __html: renderedHtml }}
         />
       );
@@ -253,7 +273,7 @@ class SafeLatex extends Component {
           const mathStr = cleanText.slice(i + 2, end).trim();
           parts.push({
             type: 'math',
-            display: mathStr.includes('\\begin{') || mathStr.length > 55,
+            display: true,
             content: mathStr,
           });
           i = end + 2;
@@ -262,16 +282,8 @@ class SafeLatex extends Component {
       }
 
       if (cleanText[i] === '$') {
-        let end = i + 1;
-        while (end < cleanText.length) {
-          if (cleanText[end] === '\\' && cleanText[end + 1] === '$') {
-            end += 2;
-            continue;
-          }
-          if (cleanText[end] === '$') break;
-          end += 1;
-        }
-        if (end < cleanText.length && cleanText[end] === '$') {
+        const end = findClosingInlineDollar(cleanText, i);
+        if (end !== -1) {
           if (currentString) {
             parts.push({ type: 'text', content: currentString });
             currentString = '';
@@ -299,11 +311,7 @@ class SafeLatex extends Component {
             return <span key={index}>{part.content}</span>;
           }
           try {
-            const html = katex.renderToString(part.content, {
-              throwOnError: false,
-              displayMode: part.display,
-              macros: KATEX_MACROS,
-            });
+            const html = renderKatexMath(part.content, part.display);
             return <span key={index} dangerouslySetInnerHTML={{ __html: html }} />;
           } catch {
             return (

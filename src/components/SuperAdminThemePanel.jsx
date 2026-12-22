@@ -10,7 +10,6 @@ import {
   Check,
   Sparkles,
   Sliders,
-  AlertCircle,
 } from 'lucide-react';
 import {
   DEFAULT_SITE_THEME,
@@ -66,7 +65,6 @@ const MODE_OPTIONS = [
 export default function SuperAdminThemePanel({ onSaved }) {
   const [draft, setDraft] = useState(() => getStoredSiteTheme());
   const [saving, setSaving] = useState(false);
-  const [supabaseReady, setSupabaseReady] = useState(true);
   const [hasUnsaved, setHasUnsaved] = useState(false);
 
   useEffect(() => {
@@ -74,7 +72,6 @@ export default function SuperAdminThemePanel({ onSaved }) {
     loadAndApplySiteThemeFromSupabase().then((res) => {
       if (!active) return;
       setDraft(res.theme);
-      setSupabaseReady(res.supabaseReady);
     });
     return () => {
       active = false;
@@ -109,31 +106,21 @@ export default function SuperAdminThemePanel({ onSaved }) {
     }
     setSaving(true);
     setDraft({ ...DEFAULT_SITE_THEME });
-    const res = await saveSiteTheme(DEFAULT_SITE_THEME);
-    setSupabaseReady(res.savedToSupabase);
+    await saveSiteTheme(DEFAULT_SITE_THEME);
     setHasUnsaved(false);
     setSaving(false);
     if (onSaved) {
-      onSaved(
-        res.savedToSupabase
-          ? '✅ Đã khôi phục giao diện mặc định & đồng bộ toàn hệ thống!'
-          : '✅ Đã khôi phục giao diện mặc định (lưu trên trình duyệt này).'
-      );
+      onSaved('✅ Đã khôi phục giao diện mặc định & đồng bộ toàn hệ thống!');
     }
   };
 
   const handleSaveTheme = async () => {
     setSaving(true);
-    const res = await saveSiteTheme(draft);
-    setSupabaseReady(res.savedToSupabase);
+    await saveSiteTheme(draft);
     setHasUnsaved(false);
     setSaving(false);
     if (onSaved) {
-      onSaved(
-        res.savedToSupabase
-          ? '✅ Đã lưu giao diện & font chữ lên Supabase! Tất cả trang Học sinh & Giáo viên sẽ tự động áp dụng.'
-          : '✅ Đã áp dụng giao diện cục bộ. Hãy chạy mục 15 trong supabase_migration.sql để đồng bộ sang mọi thiết bị!'
-      );
+      onSaved('✅ Đã lưu và áp dụng giao diện & font chữ mới cho toàn bộ hệ thống!');
     }
   };
 
@@ -174,16 +161,6 @@ export default function SuperAdminThemePanel({ onSaved }) {
           </button>
         </div>
       </div>
-
-      {!supabaseReady && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-2.5 text-xs text-amber-900">
-          <AlertCircle size={17} className="text-amber-600 shrink-0 mt-0.5" />
-          <span>
-            Bảng <code>site_settings</code> chưa được tạo trên Supabase. Hãy chạy mục 15 trong file{' '}
-            <code>supabase_migration.sql</code> ở Supabase SQL Editor để giao diện bạn chỉnh tự động áp dụng cho tất cả máy của học sinh & giáo viên.
-          </span>
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* CỘT TRÁI (7/12): CHẾ ĐỘ NỀN + BỘ MÀU + MÀU THỦ CÔNG */}

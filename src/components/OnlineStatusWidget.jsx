@@ -70,7 +70,7 @@ function buildDefaultSnapshot(pathname) {
 }
 
 // =========================================================================
-// SINGLETON QUẢN LÝ PRESENCE (CHỐNG LỖI STRICTMODE & TRÙNG TOPIC REALTIME)
+// SINGLETON QUẢN LÝ PRESENCE (TỐI ƯU 1.000+ CCU: THROTTLE + NGỦ KHI TAB ẨN)
 // =========================================================================
 const presenceListeners = new Set();
 let sharedChannel = null;
@@ -78,6 +78,12 @@ let sharedKey = null;
 let sharedConnected = false;
 let sharedSubscribed = false;
 let teardownTimer = null;
+let hiddenSleepTimer = null;
+let computeThrottleTimer = null;
+let lastComputeAt = 0;
+let trackThrottleTimer = null;
+let lastTrackAt = 0;
+let lastTrackedPage = '';
 let setupPromise = null;
 let currentPageLabel = 'Onl-Learning';
 let latestStats = buildDefaultSnapshot('/').stats;
@@ -93,7 +99,8 @@ function emitSnapshot() {
   }
 }
 
-function computeStatsFromChannel(channel) {
+function runComputeStats(channel) {
+  lastComputeAt = Date.now();
   try {
     const state = channel.presenceState() || {};
     const entries = Object.values(state);
@@ -109,10 +116,14 @@ function computeStatsFromChannel(channel) {
       const role = latest?.role || 'guest';
       if (role === 'student') {
         students += 1;
-        members.push({ name: latest.name || 'Học sinh', role, page: latest.page || '' });
+        if (members.length < 6) {
+          members.push({ name: latest.name || 'Học sinh', role, page: latest.page || '' });
+        }
       } else if (role === 'teacher' || role === 'super_admin') {
         teachers += 1;
-        members.push({ name: latest.name || 'Giáo viên', role, page: latest.page || '' });
+        if (members.length < 6) {
+          members.push({ name: latest.name || 'Giáo viên', role, page: latest.page || '' });
+        }
       } else {
         guests += 1;
       }
@@ -123,7 +134,7 @@ function computeStatsFromChannel(channel) {
       students,
       teachers,
       guests,
-      members: members.slice(0, 6),
+      members,
     };
     emitSnapshot();
   } catch {
@@ -131,8 +142,32 @@ function computeStatsFromChannel(channel) {
   }
 }
 
-function trackCurrentPresence() {
+// Gom nhóm cập nhật tối đa 1 lần / 1.2 giây để tránh lag UI khi hàng trăm học sinh vào cùng lúc
+function computeStatsFromChannel(channel) {
+  if (!channel) return;
+  const elapsed = Date.now() - lastComputeAt;
+  if (elapsed >= 1200) {
+    if (computeThrottleTimer) {
+      clearTimeout(computeThrottleTimer);
+      computeThrottleTimer = null;
+    }
+    runComputeStats(channel);
+    return;
+  }
+  if (!computeThrottleTimer) {
+    computeThrottleTimer = setTimeout(() => {
+      computeThrottleTimer = null;
+      if (sharedChannel === channel) {
+        runComputeStats(channel);
+      }
+    }, 1200 - elapsed);
+  }
+}
+
+function sendTrackPayload() {
   if (!sharedChannel || !sharedSubscribed) return;
+  lastTrackAt = Date.now();
+  lastTrackedPage = currentPageLabel;
   try {
     const idInfo = getPresenceIdentity();
     sharedChannel
@@ -146,6 +181,53 @@ function trackCurrentPresence() {
       .catch(() => {});
   } catch {
     // Bỏ qua
+  }
+}
+
+// Giãn tần suất gửi Presence track (>= 10 giây khi đổi trang) để tránh bão gói tin O(N^2) ở 1.000 CCU
+function trackCurrentPresence(force = false) {
+  if (!sharedChannel || !sharedSubscribed) return;
+  if (!force && lastTrackedPage === currentPageLabel && lastTrackAt > 0) return;
+
+  const elapsed = Date.now() - lastTrackAt;
+  if (force || elapsed >= 10000) {
+    if (trackThrottleTimer) {
+      clearTimeout(trackThrottleTimer);
+      trackThrottleTimer = null;
+    }
+    sendTrackPayload();
+    return;
+  }
+  if (!trackThrottleTimer) {
+    trackThrottleTimer = setTimeout(() => {
+      trackThrottleTimer = null;
+      sendTrackPayload();
+    }, 10000 - elapsed);
+  }
+}
+
+async function closeSharedPresenceChannel() {
+  if (computeThrottleTimer) {
+    clearTimeout(computeThrottleTimer);
+    computeThrottleTimer = null;
+  }
+  if (trackThrottleTimer) {
+    clearTimeout(trackThrottleTimer);
+    trackThrottleTimer = null;
+  }
+  const chanToClose = sharedChannel;
+  sharedChannel = null;
+  sharedKey = null;
+  sharedConnected = false;
+  sharedSubscribed = false;
+  lastTrackAt = 0;
+  lastTrackedPage = '';
+  if (chanToClose) {
+    try {
+      await supabase.removeChannel(chanToClose);
+    } catch {
+      // Bỏ qua
+    }
   }
 }
 
@@ -201,16 +283,15 @@ async function ensurePresenceChannel(forceRecreate = false) {
         return;
       }
 
+      // Chỉ lắng nghe sự kiện 'sync' (đủ cho cả join & leave, giảm 3x chi phí xử lý mỗi biến động)
       channel
         .on('presence', { event: 'sync' }, () => computeStatsFromChannel(channel))
-        .on('presence', { event: 'join' }, () => computeStatsFromChannel(channel))
-        .on('presence', { event: 'leave' }, () => computeStatsFromChannel(channel))
         .subscribe((status) => {
           if (sharedChannel !== channel) return;
           if (status === 'SUBSCRIBED') {
             sharedConnected = true;
             sharedSubscribed = true;
-            trackCurrentPresence();
+            trackCurrentPresence(true);
             emitSnapshot();
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
             sharedConnected = false;
@@ -235,16 +316,7 @@ function scheduleTeardownIfIdle() {
   teardownTimer = setTimeout(async () => {
     teardownTimer = null;
     if (presenceListeners.size > 0 || !sharedChannel) return;
-    const chanToClose = sharedChannel;
-    sharedChannel = null;
-    sharedKey = null;
-    sharedConnected = false;
-    sharedSubscribed = false;
-    try {
-      await supabase.removeChannel(chanToClose);
-    } catch {
-      // Bỏ qua
-    }
+    await closeSharedPresenceChannel();
   }, 500);
 }
 
@@ -289,13 +361,36 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
       if (nextId.key !== sharedKey) {
         ensurePresenceChannel(true);
       } else {
-        trackCurrentPresence();
+        trackCurrentPresence(true);
+      }
+    };
+
+    // Tự giải phóng kết nối Realtime khi người dùng ẩn tab > 45 giây (nhường slot cho học sinh đang học)
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (hiddenSleepTimer) clearTimeout(hiddenSleepTimer);
+        hiddenSleepTimer = setTimeout(() => {
+          hiddenSleepTimer = null;
+          if (document.hidden && sharedChannel) {
+            closeSharedPresenceChannel().then(() => emitSnapshot());
+          }
+        }, 45000);
+      } else {
+        if (hiddenSleepTimer) {
+          clearTimeout(hiddenSleepTimer);
+          hiddenSleepTimer = null;
+        }
+        if (presenceListeners.size > 0 && !sharedChannel) {
+          ensurePresenceChannel(false);
+        }
       }
     };
 
     window.addEventListener('onl-auth-updated', handleAuthUpdated);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('onl-auth-updated', handleAuthUpdated);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       presenceListeners.delete(setSnapshot);
       scheduleTeardownIfIdle();
     };

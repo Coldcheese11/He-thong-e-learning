@@ -14,14 +14,24 @@ import {
   Filter,
   Sparkles,
   MinusCircle,
+  Lock,
+  Users,
+  RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import SafeLatex from './SafeLatex';
+import QuestionContentWithImage from '../components/QuestionContentWithImage';
 import {
   normalizeExamQuestions,
   gradeExam,
   formatVietnamDateTime,
 } from '../utils/examGrading';
+import {
+  ANSWER_VIEW_MODES,
+  evaluateAnswerVisibility,
+} from '../utils/answerPolicy';
+import { reconstructShuffledQuestions } from '../utils/examShuffle';
 
 export default function Result() {
   const location = useLocation();
@@ -33,10 +43,22 @@ export default function Result() {
   const [loading, setLoading] = useState(!stateData?.questions?.length);
   const [errorMsg, setErrorMsg] = useState('');
   const [filterMode, setFilterMode] = useState('all'); // 'all' | 'wrong' | 'correct'
+  const [policyCheckTick, setPolicyCheckTick] = useState(0);
+  const [visibilityState, setVisibilityState] = useState({
+    checking: true,
+    allowed: false,
+    isStaffOverride: false,
+    policy: { mode: ANSWER_VIEW_MODES.IMMEDIATE, minScore: 5 },
+    reason: '',
+    classProgress: null,
+  });
 
   const [resultBundle, setResultBundle] = useState(() => {
     if (stateData?.questions && Array.isArray(stateData.questions) && stateData.questions.length > 0) {
       return {
+        exam: stateData.exam || (stateData.examId ? { id: stateData.examId } : null),
+        examVariantCode: stateData.examVariantCode || '',
+        attemptStudentId: stateData.studentId || localStorage.getItem('user_id') || null,
         questions: stateData.questions,
         studentAnswers: stateData.studentAnswers || {},
         examTitle: stateData.examTitle || 'Kết quả bài thi',
@@ -109,17 +131,15 @@ export default function Result() {
             ? rawJson
             : {};
         const savedIds = Array.isArray(rawJson?.questionIds) ? rawJson.questionIds : null;
+        const savedOptionOrders = Array.isArray(rawJson?.optionOrders) ? rawJson.optionOrders : null;
 
-        // Giữ nguyên thứ tự câu hỏi như lúc học sinh làm bài (nếu đề có bật trộn câu)
-        if (savedIds && savedIds.length > 0 && normalized.length > 0) {
-          const byId = new Map(normalized.map((item) => [String(item.question_id), item]));
-          const reordered = savedIds.map((qid) => byId.get(String(qid))).filter(Boolean);
-          if (reordered.length === normalized.length) {
-            normalized = reordered;
-          }
-        }
+        // Tái tạo chính xác thứ tự câu hỏi & hoán vị đáp án (ABCD + Đúng/Sai) như lúc học sinh làm bài
+        normalized = reconstructShuffledQuestions(normalized, savedIds, savedOptionOrders);
 
         setResultBundle({
+          exam,
+          examVariantCode: rawJson?.examVariantCode || '',
+          attemptStudentId: attempt.student_id || localStorage.getItem('user_id') || null,
           questions: normalized,
           studentAnswers: savedAnswers,
           examTitle: exam.title || 'Kết quả bài thi',
@@ -143,6 +163,41 @@ export default function Result() {
     if (!resultBundle?.questions?.length) return null;
     return gradeExam(resultBundle.questions, resultBundle.studentAnswers || {});
   }, [resultBundle]);
+
+  // Kiểm tra quyền xem đáp án theo 3 chế độ giáo viên đã cài đặt
+  useEffect(() => {
+    if (!resultBundle || !graded) return undefined;
+    let cancelled = false;
+
+    (async () => {
+      const effectiveScore =
+        typeof resultBundle.savedScore === 'number' && !Number.isNaN(resultBundle.savedScore)
+          ? resultBundle.savedScore
+          : graded.score;
+
+      let examRecord = resultBundle.exam;
+      // Nếu state chỉ có examId mà thiếu cột policy -> tải nhanh exam từ Supabase
+      if (examRecord?.id && examRecord.answer_view_mode === undefined && examRecord.answer_key === undefined) {
+        const { data } = await supabase.from('exams').select('*').eq('id', examRecord.id).maybeSingle();
+        if (data) examRecord = data;
+      }
+
+      const res = await evaluateAnswerVisibility({
+        exam: examRecord,
+        score: effectiveScore,
+        studentId: resultBundle.attemptStudentId || localStorage.getItem('user_id') || null,
+        userRole: localStorage.getItem('user_role') || 'student',
+      });
+
+      if (!cancelled) {
+        setVisibilityState({ checking: false, ...res });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resultBundle, graded, policyCheckTick]);
 
   const filteredItems = useMemo(() => {
     if (!resultBundle?.questions || !graded) return [];
@@ -223,6 +278,11 @@ export default function Result() {
             {resultBundle.subjectName && (
               <span className="inline-flex items-center gap-1 font-bold text-[#008B8B]">
                 <BookOpen size={12} /> {resultBundle.subjectName}
+              </span>
+            )}
+            {resultBundle.examVariantCode && (
+              <span className="font-mono font-bold bg-[#AFEEEE]/50 text-[#007575] px-2 py-0.5 rounded-full">
+                Mã đề: MĐ-{resultBundle.examVariantCode}
               </span>
             )}
             {resultBundle.submittedAt && (
@@ -317,7 +377,126 @@ export default function Result() {
           </div>
         </div>
 
-        {/* THANH LỌC CÂU HỎI (XEM CHỈ LỖI SAI / TẤT CẢ / CÂU ĐÚNG) */}
+        {/* KIỂM TRA QUYỀN XEM ĐÁP ÁN: HIỂN THỊ KHÓA HOẶC MỞ CHỮA BÀI CHI TIẾT */}
+        {visibilityState.checking ? (
+          <div className="bg-white rounded-3xl border border-[#AFEEEE] p-10 text-center space-y-3 shadow-sm">
+            <div className="w-8 h-8 mx-auto rounded-full border-4 border-[#AFEEEE] border-t-[#008B8B] animate-spin" />
+            <p className="text-sm font-bold text-[#007575]">
+              Đang kiểm tra điều kiện mở khóa đáp án từ giáo viên...
+            </p>
+          </div>
+        ) : !visibilityState.allowed ? (
+          <div className="bg-white rounded-3xl border-2 border-[#48D1CC] p-7 md:p-10 text-center shadow-md space-y-5">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-[#AFEEEE]/50 text-[#008B8B] flex items-center justify-center shadow-inner">
+              <Lock size={34} />
+            </div>
+
+            <div className="space-y-2 max-w-xl mx-auto">
+              <span className="inline-flex items-center gap-1.5 bg-[#E8F8F8] text-[#007575] border border-[#48D1CC]/60 px-3 py-1 rounded-full text-xs font-black uppercase">
+                {visibilityState.policy.mode === ANSWER_VIEW_MODES.AFTER_CLASS_DONE
+                  ? 'Chế độ: Xem sau khi cả lớp làm xong'
+                  : `Chế độ: Yêu cầu đạt tối thiểu ${visibilityState.policy.minScore}/10 điểm`}
+              </span>
+              <h2 className="text-xl md:text-2xl font-black text-[#255456]">
+                Đáp Án & Lời Giải Chi Tiết Đang Được Khóa
+              </h2>
+              <p className="text-sm text-gray-600 leading-relaxed">{visibilityState.reason}</p>
+            </div>
+
+            {/* Thanh tiến độ cả lớp làm xong */}
+            {visibilityState.policy.mode === ANSWER_VIEW_MODES.AFTER_CLASS_DONE &&
+              visibilityState.classProgress && (
+                <div className="max-w-md mx-auto bg-[#F4FAFA] border border-[#AFEEEE] rounded-2xl p-4 space-y-2.5 text-left">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#255456]">
+                    <span className="inline-flex items-center gap-1.5 text-[#007575]">
+                      <Users size={15} /> Lớp {visibilityState.classProgress.className}
+                    </span>
+                    <span className="text-[#008B8B] font-black">
+                      {visibilityState.classProgress.completedCount} /{' '}
+                      {visibilityState.classProgress.totalCount} học sinh đã nộp
+                    </span>
+                  </div>
+                  <div className="h-2.5 rounded-full bg-[#AFEEEE]/50 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#008B8B] to-[#20B2AA] transition-all"
+                      style={{
+                        width: `${
+                          visibilityState.classProgress.totalCount > 0
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  (visibilityState.classProgress.completedCount /
+                                    visibilityState.classProgress.totalCount) *
+                                    100
+                                )
+                              )
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#5F9EA0]">
+                    Còn <strong>{visibilityState.classProgress.remainingCount}</strong> bạn chưa hoàn thành. Khi đủ 100% lớp làm xong, bấm nút bên dưới để mở khóa đáp án ngay!
+                  </p>
+                </div>
+              )}
+
+            {/* Khung điểm đạt tối thiểu */}
+            {visibilityState.policy.mode === ANSWER_VIEW_MODES.MIN_SCORE && (
+              <div className="max-w-md mx-auto grid grid-cols-2 gap-3">
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4">
+                  <div className="text-[11px] font-bold uppercase text-amber-700">Điểm của bạn</div>
+                  <div className="text-2xl font-black text-amber-700 mt-1">{displayScore} / 10</div>
+                </div>
+                <div className="bg-[#E8F8F8] border border-[#48D1CC] rounded-2xl p-4">
+                  <div className="text-[11px] font-bold uppercase text-[#007575]">Mức cần đạt</div>
+                  <div className="text-2xl font-black text-[#006D5B] mt-1">
+                    ≥ {visibilityState.policy.minScore} / 10
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
+              {visibilityState.policy.mode === ANSWER_VIEW_MODES.AFTER_CLASS_DONE && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisibilityState((prev) => ({ ...prev, checking: true }));
+                    setPolicyCheckTick((n) => n + 1);
+                  }}
+                  className="inline-flex items-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white px-5 py-2.5 rounded-xl font-bold text-sm shadow-sm transition-colors"
+                >
+                  <RefreshCw size={15} /> Kiểm tra lại tiến độ lớp
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('/exams')}
+                className="inline-flex items-center gap-2 bg-[#F4FAFA] hover:bg-[#AFEEEE]/45 text-[#255456] border border-[#AFEEEE] px-5 py-2.5 rounded-xl font-bold text-sm transition-colors"
+              >
+                <ArrowLeft size={15} /> Quay lại Kho Đề & Lịch Sử
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Banner thông báo khi mở khóa hoặc khi Giáo viên xem */}
+            {visibilityState.isStaffOverride ? (
+              <div className="bg-[#E8F8F8] border border-[#20B2AA] text-[#006D5B] px-5 py-3.5 rounded-2xl text-xs sm:text-sm font-semibold flex items-start gap-2.5 shadow-xs">
+                <ShieldCheck size={18} className="shrink-0 mt-0.5 text-[#008B8B]" />
+                <span>
+                  <strong>Chế độ xem của Giáo viên / Quản trị:</strong> Bạn được xem đầy đủ đáp án. Với học sinh, bài thi này hiện đang khóa đáp án ({visibilityState.reason})
+                </span>
+              </div>
+            ) : visibilityState.reason ? (
+              <div className="bg-[#7FFFD4]/25 border border-[#20B2AA] text-[#006D5B] px-5 py-3.5 rounded-2xl text-xs sm:text-sm font-bold flex items-start gap-2.5 shadow-xs">
+                <CheckCircle size={18} className="shrink-0 mt-0.5" />
+                <span>{visibilityState.reason}</span>
+              </div>
+            ) : null}
+
+            {/* THANH LỌC CÂU HỎI (XEM CHỈ LỖI SAI / TẤT CẢ / CÂU ĐÚNG) */}
         <div className="bg-white rounded-2xl border border-[#AFEEEE]/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
           <div className="flex items-center gap-2 font-black text-[#255456] text-base">
             <Filter size={18} className="text-[#008B8B]" /> Lọc chi tiết bài làm
@@ -421,11 +600,16 @@ export default function Result() {
                           <XCircle className="text-red-500" size={24} />
                         )}
                       </div>
-                      <div className="text-[#255456] text-base md:text-lg leading-relaxed flex-1 min-w-0">
-                        <span className="font-black text-[#008B8B] mr-2">Câu {index + 1}:</span>
-                        <SafeLatex>
-                          {bank.content || 'Nội dung câu hỏi nằm trong đề PDF gốc.'}
-                        </SafeLatex>
+                      <div className="flex-1 min-w-0">
+                        <QuestionContentWithImage
+                          content={bank.content || 'Nội dung câu hỏi nằm trong đề PDF gốc.'}
+                          imageUrl={bank.image_url}
+                          imageAlt={`Hình minh họa câu ${index + 1}`}
+                          prefix={<span className="font-black text-[#008B8B] mr-2">Câu {index + 1}:</span>}
+                          contentClassName="text-[#255456] text-base md:text-lg leading-relaxed"
+                          imageWrapperClassName="my-3 flex justify-center sm:justify-start"
+                          imgClassName="max-h-72 rounded-xl border border-[#AFEEEE] bg-white p-1.5 object-contain shadow-xs"
+                        />
                       </div>
                     </div>
                     <div className="shrink-0">{statusBadge}</div>
@@ -601,6 +785,8 @@ export default function Result() {
               );
             })}
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

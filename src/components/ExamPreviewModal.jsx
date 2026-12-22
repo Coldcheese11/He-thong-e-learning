@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   X,
@@ -14,9 +15,16 @@ import {
   ExternalLink,
   ArrowRight,
   GraduationCap,
+  Shuffle,
+  RotateCcw,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import SafeLatex from '../pages/SafeLatex';
+import QuestionContentWithImage from './QuestionContentWithImage';
+import {
+  buildShuffledExamQuestions,
+  generateExamVariantCode,
+} from '../utils/examShuffle';
 
 function QuestionTypeBadge({ type }) {
   if (type === 'true_false') {
@@ -49,7 +57,9 @@ export default function ExamPreviewModal({
   cloning = false,
   canClone = true,
 }) {
+  const [originalQuestions, setOriginalQuestions] = useState([]);
   const [questions, setQuestions] = useState([]);
+  const [previewVariantCode, setPreviewVariantCode] = useState('');
   const [loading, setLoading] = useState(true);
   const [showAnswers, setShowAnswers] = useState(true);
 
@@ -73,10 +83,14 @@ export default function ExamPreviewModal({
           .order('question_order', { ascending: true });
         if (!cancelled) {
           if (!error && Array.isArray(data)) {
-            setQuestions(data.map((r) => r.question_bank).filter(Boolean));
+            const loaded = data.map((r) => r.question_bank).filter(Boolean);
+            setOriginalQuestions(loaded);
+            setQuestions(loaded);
           } else {
+            setOriginalQuestions([]);
             setQuestions([]);
           }
+          setPreviewVariantCode('');
           setLoading(false);
         }
       } catch {
@@ -103,6 +117,25 @@ export default function ExamPreviewModal({
     return { mcq, tf, fib };
   }, [questions]);
 
+  const handleTestShuffle = () => {
+    if (originalQuestions.length === 0) return;
+    const wrapped = originalQuestions.map((q, idx) => ({
+      question_id: q.id || idx,
+      question_bank: q,
+    }));
+    const shuffled = buildShuffledExamQuestions(wrapped, {
+      shuffleQuestions: true,
+      shuffleOptions: true,
+    });
+    setQuestions(shuffled.map((item) => item.question_bank));
+    setPreviewVariantCode(generateExamVariantCode());
+  };
+
+  const handleResetOriginalOrder = () => {
+    setQuestions(originalQuestions);
+    setPreviewVariantCode('');
+  };
+
   const isPdfOnly =
     !loading &&
     questions.length === 0 &&
@@ -111,14 +144,14 @@ export default function ExamPreviewModal({
 
   if (!exam) return null;
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[120] bg-[#102a2c]/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
-      <div className="bg-white w-full max-w-5xl max-h-[92vh] rounded-3xl shadow-2xl border border-[#48D1CC]/70 flex flex-col overflow-hidden">
+      <div className="bg-white w-[96vw] max-w-6xl h-[93vh] max-h-[93vh] rounded-2xl sm:rounded-3xl shadow-2xl border border-[#48D1CC]/70 flex flex-col overflow-hidden">
         {/* HEADER */}
         <div className="bg-gradient-to-r from-[#255456] via-[#007575] to-[#20B2AA] px-5 sm:px-6 py-4 text-white flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0 space-y-1.5">
@@ -134,6 +167,11 @@ export default function ExamPreviewModal({
               {authorName && (
                 <span className="bg-white/15 text-[#AFEEEE] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
                   <User size={12} /> GV: {authorName}
+                </span>
+              )}
+              {previewVariantCode && (
+                <span className="bg-[#7FFFD4] text-[#255456] font-mono font-black px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+                  <Shuffle size={11} /> Mã đề trộn thử: MĐ-{previewVariantCode}
                 </span>
               )}
             </div>
@@ -157,6 +195,28 @@ export default function ExamPreviewModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {questions.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleTestShuffle}
+                  className="hidden md:inline-flex items-center gap-1.5 bg-[#7FFFD4] hover:bg-white text-[#255456] px-3 py-2 rounded-xl text-xs font-black shadow-sm transition-colors"
+                  title="Trộn ngẫu nhiên câu hỏi, đáp án ABCD & 4 ý Đúng/Sai để kiểm thử"
+                >
+                  <Shuffle size={14} /> Trộn thử đề
+                </button>
+                {previewVariantCode && (
+                  <button
+                    type="button"
+                    onClick={handleResetOriginalOrder}
+                    className="hidden md:inline-flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white px-2.5 py-2 rounded-xl text-xs font-bold transition-colors"
+                    title="Khôi phục thứ tự đề gốc"
+                  >
+                    <RotateCcw size={13} /> Đề gốc
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               onClick={() => setShowAnswers((v) => !v)}
@@ -270,21 +330,15 @@ export default function ExamPreviewModal({
                     </div>
                   </div>
 
-                  {/* Nội dung câu hỏi (KaTeX chuẩn) */}
-                  <div className="text-sm sm:text-base font-semibold text-[#255456] leading-relaxed overflow-x-auto">
-                    <SafeLatex>{q.content}</SafeLatex>
-                  </div>
-
-                  {/* Hình ảnh minh họa nếu có */}
-                  {q.image_url && (
-                    <div className="flex justify-center py-1">
-                      <img
-                        src={q.image_url}
-                        alt={`Hình minh họa câu ${idx + 1}`}
-                        className="max-h-72 rounded-xl border border-[#AFEEEE] bg-white object-contain p-1 shadow-xs"
-                      />
-                    </div>
-                  )}
+                  {/* Nội dung câu hỏi + Hình ảnh đúng vị trí (KaTeX chuẩn) */}
+                  <QuestionContentWithImage
+                    content={q.content}
+                    imageUrl={q.image_url}
+                    imageAlt={`Hình minh họa câu ${idx + 1}`}
+                    contentClassName="text-sm sm:text-base font-semibold text-[#255456] leading-relaxed overflow-x-auto"
+                    imageWrapperClassName="flex justify-center py-1"
+                    imgClassName="max-h-72 rounded-xl border border-[#AFEEEE] bg-white object-contain p-1 shadow-xs"
+                  />
 
                   {/* Các dạng đáp án */}
                   {qType === 'fill_blank' ? (
@@ -417,4 +471,8 @@ export default function ExamPreviewModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : null;
 }

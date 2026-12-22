@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Heart,
   MessageSquare,
@@ -15,7 +16,9 @@ import {
   Users,
   RefreshCw,
   Cloud,
-  AlertCircle,
+  LogIn,
+  ShieldCheck,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   getCommunityPosts,
@@ -61,6 +64,42 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function readAuthUser() {
+  const id = localStorage.getItem('user_id');
+  if (!id) return null;
+  return {
+    id,
+    name: localStorage.getItem('user_name') || 'Thành viên Onl-Learning',
+    email: localStorage.getItem('user_email') || '',
+    role: localStorage.getItem('user_role') || 'student',
+  };
+}
+
+function getRoleMeta(role) {
+  if (role === 'super_admin') {
+    return {
+      label: 'Quản trị viên',
+      shortLabel: 'Admin',
+      badgeClass: 'bg-amber-100 text-amber-800 border border-amber-200',
+      avatarBg: 'from-amber-500 to-orange-500',
+    };
+  }
+  if (role === 'teacher') {
+    return {
+      label: 'Giáo viên',
+      shortLabel: 'GV',
+      badgeClass: 'bg-[#255456] text-[#7FFFD4]',
+      avatarBg: 'from-[#255456] to-[#008B8B]',
+    };
+  }
+  return {
+    label: 'Học sinh',
+    shortLabel: 'HS',
+    badgeClass: 'bg-[#AFEEEE]/55 text-[#007575]',
+    avatarBg: 'from-[#008B8B] to-[#20B2AA]',
+  };
+}
+
 export default function Community() {
   const [posts, setPosts] = useState(() => getCommunityPosts());
   const [supabaseSynced, setSupabaseSynced] = useState(false);
@@ -68,13 +107,8 @@ export default function Community() {
   const [selectedTopic, setSelectedTopic] = useState('Tất cả chủ đề');
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Composer đăng bài mới
-  const [authorName, setAuthorName] = useState(
-    () => localStorage.getItem('user_name') || 'Thành viên Onl-Learning'
-  );
-  const [authorRole, setAuthorRole] = useState(
-    () => localStorage.getItem('user_role') || 'student'
-  );
+  // Tự động đồng bộ đúng tài khoản đang đăng nhập (không cho sửa/chọn giả danh)
+  const [authUser, setAuthUser] = useState(() => readAuthUser());
   const [postTopic, setPostTopic] = useState('Hỏi đáp bài tập');
   const [postContent, setPostContent] = useState('');
   const [pendingFiles, setPendingFiles] = useState([]);
@@ -166,13 +200,14 @@ export default function Community() {
     loadFeed();
     const unsubStore = subscribePlatformStore(loadFeed);
     const onAuth = () => {
-      setAuthorName(localStorage.getItem('user_name') || 'Thành viên Onl-Learning');
-      setAuthorRole(localStorage.getItem('user_role') || 'student');
+      setAuthUser(readAuthUser());
     };
     window.addEventListener('onl-auth-updated', onAuth);
+    window.addEventListener('storage', onAuth);
     return () => {
       unsubStore();
       window.removeEventListener('onl-auth-updated', onAuth);
+      window.removeEventListener('storage', onAuth);
     };
   }, []);
 
@@ -258,6 +293,10 @@ export default function Community() {
 
   const handlePublishPost = async (e) => {
     e.preventDefault();
+    if (!authUser) {
+      alert('Vui lòng đăng nhập tài khoản của bạn để đăng bài lên Cộng đồng!');
+      return;
+    }
     if (!postContent.trim() && pendingFiles.length === 0) {
       alert('Hãy nhập nội dung hoặc chọn ảnh/tệp đính kèm trước khi đăng bài!');
       return;
@@ -266,8 +305,9 @@ export default function Community() {
     setIsPosting(true);
     try {
       const uploadedAttachments = await Promise.all(pendingFiles.map(processAttachment));
-      const cleanAuthor = authorName.trim() || 'Thành viên Onl-Learning';
-      const avatar = authorRole === 'teacher' ? '/images/teacher-1.jpg' : '';
+      const cleanAuthor = authUser.name.trim() || 'Thành viên Onl-Learning';
+      const currentRole = authUser.role || 'student';
+      const avatar = currentRole === 'teacher' ? '/images/teacher-1.jpg' : '';
 
       // Thử đăng lên Supabase community_posts trước để nhiều thiết bị cùng thấy
       if (supabaseSynced) {
@@ -275,9 +315,9 @@ export default function Community() {
           .from('community_posts')
           .insert([
             {
-              user_id: localStorage.getItem('user_id') || null,
+              user_id: authUser.id,
               author_name: cleanAuthor,
-              author_role: authorRole,
+              author_role: currentRole,
               author_avatar: avatar,
               topic: postTopic,
               content: postContent.trim(),
@@ -317,9 +357,9 @@ export default function Community() {
       // Fallback cục bộ nếu chưa chạy migration SQL
       const newPost = {
         id: `post-${Date.now()}`,
-        userId: localStorage.getItem('user_id') || null,
+        userId: authUser.id,
         authorName: cleanAuthor,
-        authorRole,
+        authorRole: currentRole,
         authorAvatar: avatar,
         topic: postTopic,
         content: postContent.trim(),
@@ -366,14 +406,15 @@ export default function Community() {
     }
 
     if (nextLiked && post.userId) {
+      const actor = authUser?.name || 'Một thành viên';
       const preview = (post.content || '').slice(0, 60);
       createNotification({
         recipientId: post.userId,
         type: 'post_like',
-        title: `${authorName || 'Ai đó'} đã thích bài viết của bạn`,
+        title: `${actor} đã thích bài viết của bạn`,
         message: preview ? `"${preview}${post.content.length > 60 ? '...' : ''}"` : 'Bài viết trong Cộng đồng Onl-Learning',
         link: `/community#${post.id}`,
-        actorName: authorName,
+        actorName: actor,
       });
     }
   };
@@ -400,10 +441,15 @@ export default function Community() {
 
   const handleAddComment = async (e, post) => {
     e.preventDefault();
+    if (!authUser) {
+      alert('Vui lòng đăng nhập tài khoản của bạn để bình luận!');
+      return;
+    }
     const text = (commentInputs[post.id] || '').trim();
     if (!text) return;
 
-    const cleanAuthor = authorName.trim() || 'Thành viên Onl-Learning';
+    const cleanAuthor = authUser.name.trim() || 'Thành viên Onl-Learning';
+    const currentRole = authUser.role || 'student';
     setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
     setOpenComments((prev) => ({ ...prev, [post.id]: true }));
 
@@ -413,9 +459,9 @@ export default function Community() {
         .insert([
           {
             post_id: post.id,
-            user_id: localStorage.getItem('user_id') || null,
+            user_id: authUser.id,
             author_name: cleanAuthor,
-            author_role: authorRole,
+            author_role: currentRole,
             content: text,
           },
         ])
@@ -475,8 +521,9 @@ export default function Community() {
 
     const newCmt = {
       id: `cmt-${Date.now()}`,
+      userId: authUser.id,
       authorName: cleanAuthor,
-      authorRole,
+      authorRole: currentRole,
       content: text,
       createdAt: formatVietnamDateTime(new Date()),
       source: 'local',
@@ -537,43 +584,59 @@ export default function Community() {
           </div>
 
           <div className="bg-white rounded-2xl border border-[#AFEEEE] p-5 shadow-sm space-y-3">
-            <h3 className="font-black text-xs uppercase tracking-wider text-[#5F9EA0]">
-              Tài khoản đang đăng bài
+            <h3 className="font-black text-xs uppercase tracking-wider text-[#5F9EA0] flex items-center gap-1.5">
+              <ShieldCheck size={14} className="text-[#008B8B]" /> Tài khoản đang đăng nhập
             </h3>
-            <input
-              type="text"
-              value={authorName}
-              onChange={(e) => {
-                setAuthorName(e.target.value);
-                localStorage.setItem('user_name', e.target.value);
-              }}
-              placeholder="Tên hiển thị..."
-              className="w-full px-3.5 py-2 rounded-xl border border-[#5F9EA0]/40 text-sm font-bold text-[#255456] focus:border-[#008B8B] outline-none"
-            />
-            <div className="grid grid-cols-2 gap-2 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setAuthorRole('student')}
-                className={`py-2 rounded-xl border ${
-                  authorRole === 'student'
-                    ? 'bg-[#008B8B] text-white border-[#008B8B]'
-                    : 'bg-[#F4FAFA] text-[#367588] border-[#AFEEEE]'
-                }`}
-              >
-                Học Sinh
-              </button>
-              <button
-                type="button"
-                onClick={() => setAuthorRole('teacher')}
-                className={`py-2 rounded-xl border ${
-                  authorRole === 'teacher'
-                    ? 'bg-[#367588] text-white border-[#367588]'
-                    : 'bg-[#F4FAFA] text-[#367588] border-[#AFEEEE]'
-                }`}
-              >
-                Giáo Viên
-              </button>
-            </div>
+            {authUser ? (
+              (() => {
+                const roleMeta = getRoleMeta(authUser.role);
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-3 p-3 rounded-xl bg-[#F4FAFA] border border-[#AFEEEE]/80">
+                      <div
+                        className={`w-10 h-10 rounded-full bg-gradient-to-br ${roleMeta.avatarBg} text-white font-black flex items-center justify-center shrink-0`}
+                      >
+                        {authUser.name?.charAt(0)?.toUpperCase() || 'U'}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-black text-sm text-[#255456] truncate">
+                          {authUser.name}
+                        </p>
+                        <span
+                          className={`inline-block mt-0.5 text-[10px] font-black px-2 py-0.5 rounded-full ${roleMeta.badgeClass}`}
+                        >
+                          {roleMeta.label}
+                        </span>
+                      </div>
+                    </div>
+                    {authUser.email && (
+                      <p className="text-[11px] text-gray-500 truncate px-1">{authUser.email}</p>
+                    )}
+                    <p className="text-[11px] text-[#367588] leading-relaxed">
+                      Mọi bài viết và bình luận sẽ tự động hiển thị đúng tên và vai trò của tài khoản này.
+                    </p>
+                    <Link
+                      to="/profile"
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[#F4FAFA] hover:bg-[#AFEEEE]/45 text-[#007575] border border-[#AFEEEE] text-xs font-bold transition-colors"
+                    >
+                      <UserIcon size={13} /> Xem hồ sơ cá nhân
+                    </Link>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="space-y-3">
+                <p className="text-xs text-gray-600 leading-relaxed">
+                  Bạn đang xem với tư cách khách. Hãy đăng nhập đúng tài khoản <strong>Học sinh</strong> hoặc <strong>Giáo viên</strong> để đăng bài và bình luận.
+                </p>
+                <Link
+                  to="/auth"
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-black shadow-xs transition-colors"
+                >
+                  <LogIn size={14} /> Đăng nhập / Đăng ký
+                </Link>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -601,135 +664,168 @@ export default function Community() {
             </button>
           </div>
 
-          {/* FORM ĐĂNG BÀI MỚI (HỖ TRỢ MỌI LOẠI FILE & ẢNH) */}
-          <form
-            onSubmit={handlePublishPost}
-            className="bg-white rounded-3xl border border-[#AFEEEE] shadow-sm p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#008B8B] to-[#20B2AA] text-white font-black flex items-center justify-center">
-                  {authorName?.charAt(0)?.toUpperCase() || 'O'}
-                </div>
-                <div>
-                  <p className="font-bold text-[#255456] text-sm">{authorName || 'Thành viên'}</p>
-                  <select
-                    value={postTopic}
-                    onChange={(e) => setPostTopic(e.target.value)}
-                    className="text-xs font-bold text-[#007575] bg-[#AFEEEE]/40 px-2.5 py-0.5 rounded-lg outline-none mt-0.5"
+          {/* FORM ĐĂNG BÀI MỚI (DÙNG ĐÚNG TÀI KHOẢN ĐANG ĐĂNG NHẬP) */}
+          {authUser ? (
+            <form
+              onSubmit={handlePublishPost}
+              className="bg-white rounded-3xl border border-[#AFEEEE] shadow-sm p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`w-11 h-11 rounded-full bg-gradient-to-br ${getRoleMeta(authUser.role).avatarBg} text-white font-black flex items-center justify-center`}
                   >
-                    {TOPICS.filter((t) => t !== 'Tất cả chủ đề').map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {supabaseSynced && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-[#7FFFD4]/30 text-[#006D5B] px-2.5 py-1 rounded-full">
-                  <Cloud size={12} /> Trực tuyến
-                </span>
-              )}
-            </div>
-
-            <textarea
-              rows="3"
-              value={postContent}
-              onChange={(e) => setPostContent(e.target.value)}
-              placeholder="Bạn muốn hỏi bài tập, chia sẻ tài liệu hay thảo luận điều gì cùng mọi người?"
-              className="w-full p-4 bg-[#F4FAFA] rounded-2xl border border-[#AFEEEE]/80 focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none text-sm resize-none"
-            />
-
-            {/* Preview ảnh / file đã chọn */}
-            {pendingFiles.length > 0 && (
-              <div className="space-y-2.5 bg-[#F4FAFA] p-3 rounded-2xl border border-[#AFEEEE]">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {pendingFiles
-                    .filter((f) => f.previewUrl)
-                    .map((img) => (
-                      <div
-                        key={img.id}
-                        className="relative group rounded-xl overflow-hidden border border-[#AFEEEE] h-24 bg-white"
+                    {authUser.name?.charAt(0)?.toUpperCase() || 'O'}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="font-bold text-[#255456] text-sm">{authUser.name}</p>
+                      <span
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-full ${getRoleMeta(authUser.role).badgeClass}`}
                       >
-                        <img src={img.previewUrl} alt={img.name} className="w-full h-full object-cover" />
+                        {getRoleMeta(authUser.role).label}
+                      </span>
+                    </div>
+                    <select
+                      value={postTopic}
+                      onChange={(e) => setPostTopic(e.target.value)}
+                      className="text-xs font-bold text-[#007575] bg-[#AFEEEE]/40 px-2.5 py-0.5 rounded-lg outline-none mt-0.5"
+                    >
+                      {TOPICS.filter((t) => t !== 'Tất cả chủ đề').map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {supabaseSynced && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-[#7FFFD4]/30 text-[#006D5B] px-2.5 py-1 rounded-full">
+                    <Cloud size={12} /> Trực tuyến
+                  </span>
+                )}
+              </div>
+
+              <textarea
+                rows="3"
+                value={postContent}
+                onChange={(e) => setPostContent(e.target.value)}
+                placeholder="Bạn muốn hỏi bài tập, chia sẻ tài liệu hay thảo luận điều gì cùng mọi người?"
+                className="w-full p-4 bg-[#F4FAFA] rounded-2xl border border-[#AFEEEE]/80 focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none text-sm resize-none"
+              />
+
+              {/* Preview ảnh / file đã chọn */}
+              {pendingFiles.length > 0 && (
+                <div className="space-y-2.5 bg-[#F4FAFA] p-3 rounded-2xl border border-[#AFEEEE]">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {pendingFiles
+                      .filter((f) => f.previewUrl)
+                      .map((img) => (
+                        <div
+                          key={img.id}
+                          className="relative group rounded-xl overflow-hidden border border-[#AFEEEE] h-24 bg-white"
+                        >
+                          <img src={img.previewUrl} alt={img.name} className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => removePendingFile(img.id)}
+                            className="absolute top-1 right-1 bg-black/70 text-white p-1 rounded-full hover:bg-red-500"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                  {pendingFiles
+                    .filter((f) => !f.previewUrl)
+                    .map((fileItem) => (
+                      <div
+                        key={fileItem.id}
+                        className="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-[#AFEEEE] text-xs"
+                      >
+                        <span className="font-bold text-[#255456] truncate flex items-center gap-2">
+                          <FileText size={14} className="text-[#008B8B] shrink-0" />
+                          {fileItem.name}{' '}
+                          <span className="text-gray-400 font-normal">({fileItem.size})</span>
+                        </span>
                         <button
                           type="button"
-                          onClick={() => removePendingFile(img.id)}
-                          className="absolute top-1 right-1 bg-black/70 text-white p-1 rounded-full hover:bg-red-500"
+                          onClick={() => removePendingFile(fileItem.id)}
+                          className="text-red-500 hover:bg-red-50 p-1 rounded"
                         >
-                          <X size={12} />
+                          <X size={14} />
                         </button>
                       </div>
                     ))}
                 </div>
-                {pendingFiles
-                  .filter((f) => !f.previewUrl)
-                  .map((fileItem) => (
-                    <div
-                      key={fileItem.id}
-                      className="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-[#AFEEEE] text-xs"
-                    >
-                      <span className="font-bold text-[#255456] truncate flex items-center gap-2">
-                        <FileText size={14} className="text-[#008B8B] shrink-0" />
-                        {fileItem.name}{' '}
-                        <span className="text-gray-400 font-normal">({fileItem.size})</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removePendingFile(fileItem.id)}
-                        className="text-red-500 hover:bg-red-50 p-1 rounded"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  ))}
-              </div>
-            )}
+              )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100">
-              <div className="flex items-center gap-2">
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  onChange={handleSelectFiles}
-                  className="hidden"
-                />
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  onChange={handleSelectFiles}
-                  className="hidden"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100">
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleSelectFiles}
+                    className="hidden"
+                  />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    onChange={handleSelectFiles}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#AFEEEE]/35 hover:bg-[#AFEEEE]/60 text-[#007575] font-bold text-xs transition-colors"
+                  >
+                    <ImageIcon size={16} /> Đăng Ảnh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#ADD8E6]/35 hover:bg-[#ADD8E6]/60 text-[#255456] font-bold text-xs transition-colors"
+                  >
+                    <Paperclip size={16} /> Đính Kèm Mọi File
+                  </button>
+                </div>
 
                 <button
-                  type="button"
-                  onClick={() => imageInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#AFEEEE]/35 hover:bg-[#AFEEEE]/60 text-[#007575] font-bold text-xs transition-colors"
+                  type="submit"
+                  disabled={isPosting}
+                  className="bg-[#008B8B] hover:bg-[#006D5B] text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-sm disabled:opacity-50 transition-colors"
                 >
-                  <ImageIcon size={16} /> Đăng Ảnh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#ADD8E6]/35 hover:bg-[#ADD8E6]/60 text-[#255456] font-bold text-xs transition-colors"
-                >
-                  <Paperclip size={16} /> Đính Kèm Mọi File
+                  <Send size={15} /> {isPosting ? 'Đang đăng...' : 'Đăng Bài'}
                 </button>
               </div>
-
-              <button
-                type="submit"
-                disabled={isPosting}
-                className="bg-[#008B8B] hover:bg-[#006D5B] text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-sm disabled:opacity-50 transition-colors"
+            </form>
+          ) : (
+            <div className="bg-white rounded-3xl border border-[#AFEEEE] shadow-sm p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-[#AFEEEE]/45 text-[#008B8B] flex items-center justify-center shrink-0">
+                  <LogIn size={22} />
+                </div>
+                <div>
+                  <h3 className="font-black text-[#255456] text-sm">
+                    Đăng nhập để đăng bài & chia sẻ tài liệu
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Bài viết sẽ tự động gắn tên và vai trò đúng theo tài khoản bạn đang sử dụng.
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/auth"
+                className="px-5 py-2.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white font-black text-xs whitespace-nowrap shadow-sm transition-colors"
               >
-                <Send size={15} /> {isPosting ? 'Đang đăng...' : 'Đăng Bài'}
-              </button>
+                Đăng nhập ngay
+              </Link>
             </div>
-          </form>
+          )}
 
           {/* DANH SÁCH BÀI VIẾT */}
           <div className="space-y-6">
@@ -768,13 +864,9 @@ export default function Community() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="font-bold text-[#255456] text-sm">{post.authorName}</h3>
                             <span
-                              className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                                post.authorRole === 'teacher'
-                                  ? 'bg-[#255456] text-[#7FFFD4]'
-                                  : 'bg-[#AFEEEE]/50 text-[#007575]'
-                              }`}
+                              className={`text-[10px] font-black px-2 py-0.5 rounded-full ${getRoleMeta(post.authorRole).badgeClass}`}
                             >
-                              {post.authorRole === 'teacher' ? 'Giáo viên' : 'Học viên'}
+                              {getRoleMeta(post.authorRole).label}
                             </span>
                             {post.source === 'supabase' && (
                               <span className="text-[10px] font-bold text-[#008B8B] bg-[#7FFFD4]/25 px-2 py-0.5 rounded-full">
@@ -901,9 +993,11 @@ export default function Community() {
                             <div className="bg-white border border-[#AFEEEE]/80 rounded-2xl rounded-tl-none px-4 py-2.5 flex-1 shadow-xs">
                               <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                                 <span className="font-bold text-xs text-[#255456]">{cmt.authorName}</span>
-                                {cmt.authorRole === 'teacher' && (
-                                  <span className="text-[10px] font-bold bg-[#255456] text-[#7FFFD4] px-1.5 py-0.5 rounded">
-                                    GV
+                                {(cmt.authorRole === 'teacher' || cmt.authorRole === 'super_admin') && (
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${getRoleMeta(cmt.authorRole).badgeClass}`}
+                                  >
+                                    {getRoleMeta(cmt.authorRole).shortLabel}
                                   </span>
                                 )}
                                 <span className="text-[11px] text-gray-400">{cmt.createdAt}</span>
@@ -913,26 +1007,38 @@ export default function Community() {
                           </div>
                         ))}
 
-                        <form
-                          onSubmit={(e) => handleAddComment(e, post)}
-                          className="flex items-center gap-2 pt-1"
-                        >
-                          <input
-                            type="text"
-                            value={commentInputs[post.id] || ''}
-                            onChange={(e) =>
-                              setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
-                            }
-                            placeholder="Viết bình luận..."
-                            className="flex-1 px-4 py-2.5 bg-white border border-[#5F9EA0]/40 rounded-full text-sm focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none"
-                          />
-                          <button
-                            type="submit"
-                            className="p-2.5 rounded-full bg-[#008B8B] hover:bg-[#006D5B] text-white transition-colors"
+                        {authUser ? (
+                          <form
+                            onSubmit={(e) => handleAddComment(e, post)}
+                            className="flex items-center gap-2 pt-1"
                           >
-                            <Send size={15} />
-                          </button>
-                        </form>
+                            <input
+                              type="text"
+                              value={commentInputs[post.id] || ''}
+                              onChange={(e) =>
+                                setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
+                              }
+                              placeholder={`Bình luận với tên ${authUser.name}...`}
+                              className="flex-1 px-4 py-2.5 bg-white border border-[#5F9EA0]/40 rounded-full text-sm focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none"
+                            />
+                            <button
+                              type="submit"
+                              className="p-2.5 rounded-full bg-[#008B8B] hover:bg-[#006D5B] text-white transition-colors"
+                            >
+                              <Send size={15} />
+                            </button>
+                          </form>
+                        ) : (
+                          <div className="flex items-center justify-between gap-2 bg-white border border-[#AFEEEE] rounded-full px-4 py-2 text-xs text-gray-500">
+                            <span>Đăng nhập tài khoản để bình luận bài viết này</span>
+                            <Link
+                              to="/auth"
+                              className="font-black text-[#008B8B] hover:underline whitespace-nowrap"
+                            >
+                              Đăng nhập
+                            </Link>
+                          </div>
+                        )}
                       </div>
                     )}
                   </article>
@@ -964,17 +1070,6 @@ export default function Community() {
               </div>
             </div>
           </div>
-
-          {!supabaseSynced && !loadingFeed && (
-            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 space-y-1.5">
-              <div className="font-black flex items-center gap-1.5 text-amber-800">
-                <AlertCircle size={15} /> Đồng bộ nhiều thiết bị
-              </div>
-              <p>
-                Hãy chạy file <code>supabase_migration.sql</code> trong Supabase SQL Editor để mọi bài đăng & bình luận đồng bộ tức thì giữa tất cả học sinh và giáo viên.
-              </p>
-            </div>
-          )}
 
           <div className="bg-white rounded-2xl border border-[#AFEEEE] p-5 shadow-sm space-y-2.5 text-xs text-gray-600">
             <h4 className="font-black text-sm text-[#255456]">Nội quy cộng đồng</h4>

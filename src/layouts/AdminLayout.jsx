@@ -16,12 +16,23 @@ import {
   ShieldAlert,
   LogIn,
   ExternalLink,
+  BellRing,
+  BellOff,
+  Radio,
 } from 'lucide-react';
 import BrandLogo from '../components/BrandLogo';
 import NotificationBell from '../components/NotificationBell';
 import OnlineStatusWidget from '../components/OnlineStatusWidget';
 import SiteFooter from '../components/SiteFooter';
+import LiveExamMonitorToast from '../components/LiveExamMonitorToast';
 import { isSuperAdminSession } from '../data/platformStore';
+import {
+  getDesktopNotificationPermission,
+  isDesktopAlertEnabled,
+  isDesktopNotificationSupported,
+  requestDesktopNotificationPermission,
+  setDesktopAlertEnabled,
+} from '../utils/liveExamMonitor';
 
 function hasTeacherAccess() {
   const role = localStorage.getItem('user_role');
@@ -46,16 +57,50 @@ const AdminLayout = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [allowed, setAllowed] = useState(() => hasTeacherAccess());
+  const [desktopAlertOn, setDesktopAlertOn] = useState(
+    () => getDesktopNotificationPermission() === 'granted' && isDesktopAlertEnabled()
+  );
 
   useEffect(() => {
     const syncRole = () => setAllowed(hasTeacherAccess());
+    const syncAlertPref = () =>
+      setDesktopAlertOn(getDesktopNotificationPermission() === 'granted' && isDesktopAlertEnabled());
     window.addEventListener('onl-auth-updated', syncRole);
     window.addEventListener('storage', syncRole);
+    window.addEventListener('onl-desktop-alert-pref-changed', syncAlertPref);
     return () => {
       window.removeEventListener('onl-auth-updated', syncRole);
       window.removeEventListener('storage', syncRole);
+      window.removeEventListener('onl-desktop-alert-pref-changed', syncAlertPref);
     };
   }, []);
+
+  const handleToggleDesktopAlert = async () => {
+    if (!isDesktopNotificationSupported()) {
+      alert('Trình duyệt hiện tại không hỗ trợ thông báo đẩy lên máy tính.');
+      return;
+    }
+    if (desktopAlertOn) {
+      setDesktopAlertEnabled(false);
+      setDesktopAlertOn(false);
+      return;
+    }
+    const perm = await requestDesktopNotificationPermission();
+    if (perm === 'granted') {
+      setDesktopAlertOn(true);
+      try {
+        new window.Notification('🔔 Đã bật thông báo nộp bài Onl-Learning', {
+          body: 'Khi học sinh nộp bài kiểm tra, thông báo sẽ hiện ngay lên màn hình máy tính của bạn!',
+        });
+      } catch {
+        // ignore
+      }
+    } else if (perm === 'denied') {
+      alert(
+        'Bạn đã chặn quyền thông báo trên trình duyệt. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ web để Cho phép (Allow) thông báo nhé!'
+      );
+    }
+  };
 
   const isActive = (path, exact = false) => {
     if (exact) return location.pathname === path;
@@ -265,6 +310,41 @@ const AdminLayout = () => {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* Nút theo dõi giờ kiểm tra trực tiếp */}
+            <Link
+              to="/admin/scores?tab=live"
+              className="ios-glass-btn hidden xl:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black text-red-600 hover:text-red-700"
+              title="Mở bảng theo dõi giờ kiểm tra trực tiếp & thứ tự nộp bài"
+            >
+              <Radio size={14} className="animate-pulse" /> Giờ thi trực tiếp
+            </Link>
+
+            {/* Nút bật/tắt thông báo nộp bài ra màn hình máy tính */}
+            <button
+              type="button"
+              onClick={handleToggleDesktopAlert}
+              className={`ios-glass-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                desktopAlertOn ? 'text-[#006D5B] border-[#20B2AA]/70' : 'text-[#5F9EA0]'
+              }`}
+              title={
+                desktopAlertOn
+                  ? 'Đang bật thông báo lên màn hình máy tính khi có học sinh nộp bài (Bấm để tắt)'
+                  : 'Bấm để bật thông báo lên màn hình máy tính khi học sinh nộp bài'
+              }
+            >
+              {desktopAlertOn ? (
+                <>
+                  <BellRing size={14} className="text-[#008B8B]" />
+                  <span className="hidden lg:inline">TB máy: Bật</span>
+                </>
+              ) : (
+                <>
+                  <BellOff size={14} />
+                  <span className="hidden lg:inline">Bật TB máy</span>
+                </>
+              )}
+            </button>
+
             {/* Bộ đếm số người đang truy cập ghi đè ngay trên Topbar */}
             <OnlineStatusWidget variant="topbar" />
 
@@ -294,14 +374,24 @@ const AdminLayout = () => {
 
         {/* KHUNG NỘI DUNG CHÍNH + FOOTER LIÊN HỆ & GIỚI THIỆU */}
         <div className="flex-1 px-4 lg:px-7 py-4 flex flex-col">
-          <div className="ios-glass-panel rounded-3xl p-4 sm:p-6 md:p-7 flex-1">
-            <Outlet />
+          {/* Đặt nền kính mờ ở lớp nền tách biệt để không bẫy position:fixed của các Modal bên trong */}
+          <div className="relative flex-1 rounded-3xl flex flex-col">
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 ios-glass-panel rounded-3xl pointer-events-none"
+            />
+            <div className="relative p-4 sm:p-6 md:p-7 flex-1">
+              <Outlet />
+            </div>
           </div>
 
           {/* Footer Giới thiệu & Liên hệ đồng bộ như Trang Chủ */}
           <SiteFooter compact />
         </div>
       </main>
+
+      {/* Bộ lắng nghe & thông báo nổi thời gian thực khi học sinh nộp bài */}
+      <LiveExamMonitorToast />
     </div>
   );
 };

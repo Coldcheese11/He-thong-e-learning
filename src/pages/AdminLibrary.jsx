@@ -28,7 +28,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import SafeLatex from './SafeLatex';
+import QuestionContentWithImage from '../components/QuestionContentWithImage';
 import ExamPreviewModal from '../components/ExamPreviewModal';
+import GradeClassFolderExplorer from '../components/GradeClassFolderExplorer';
+import { CLASSES_UPDATED_EVENT, getClassGradeId, getExamGradeId } from '../utils/gradeHierarchy';
+import { fetchFoldersByClassIds } from '../utils/classFolderSync';
 
 function summarizeTypes(list) {
   let mcq = 0;
@@ -75,6 +79,14 @@ export default function AdminLibrary() {
   const [cloningExamId, setCloningExamId] = useState(null);
   const [clonedIds, setClonedIds] = useState({});
   const [filterAuthor, setFilterAuthor] = useState('all');
+
+  // STATE PHÂN CẤP 3 TẦNG: KHỐI 10/11/12 -> LỚP -> THƯ MỤC LỚP
+  const [classes, setClasses] = useState([]);
+  const [classFolders, setClassFolders] = useState([]);
+  const [examAssignments, setExamAssignments] = useState([]);
+  const [selectedGrade, setSelectedGrade] = useState('all'); // 'all' | '10' | '11' | '12' | 'other'
+  const [selectedClassFilter, setSelectedClassFilter] = useState('all'); // 'all' | classId | 'unassigned'
+  const [selectedClassFolderFilter, setSelectedClassFolderFilter] = useState('all'); // 'all' | 'general' | folderId
 
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -150,6 +162,27 @@ export default function AdminLibrary() {
       }
       setAllExamsMap(exMap);
       setPublicExams(allExams.filter((ex) => ex.is_public));
+
+      // Tải thêm Lớp học & Giao bài để lọc theo cây Khối -> Lớp -> Thư mục
+      const teacherId = localStorage.getItem('user_id');
+      const role = localStorage.getItem('user_role');
+      let clsQuery = supabase.from('classes').select('*').order('created_at', { ascending: false });
+      if (teacherId && role !== 'super_admin') clsQuery = clsQuery.eq('teacher_id', teacherId);
+      const { data: clsData } = await clsQuery;
+      const clsList = clsData || [];
+      setClasses(clsList);
+      if (clsList.length > 0) {
+        const folderRes = await fetchFoldersByClassIds(clsList.map((c) => c.id));
+        setClassFolders(folderRes.folders || []);
+      } else {
+        setClassFolders([]);
+      }
+
+      let assignRes = await supabase.from('exam_assignments').select('id, class_id, exam_id, folder_id');
+      if (assignRes.error) {
+        assignRes = await supabase.from('exam_assignments').select('id, class_id, exam_id');
+      }
+      setExamAssignments(assignRes.data || []);
     } catch (error) {
       console.error('Lỗi tải ngân hàng câu hỏi:', error.message);
     } finally {
@@ -196,6 +229,14 @@ export default function AdminLibrary() {
     fetchFolders,
     fetchPublicExams,
   ]);
+
+  useEffect(() => {
+    const onClassesChanged = () => {
+      fetchMyBankBundle();
+    };
+    window.addEventListener(CLASSES_UPDATED_EVENT, onClassesChanged);
+    return () => window.removeEventListener(CLASSES_UPDATED_EVENT, onClassesChanged);
+  }, [fetchMyBankBundle]);
 
   const handleSwitchTab = (tab) => {
     setActiveTab(tab);
@@ -587,16 +628,47 @@ export default function AdminLibrary() {
       };
     });
 
-    // Áp dụng tìm kiếm (khớp theo tên đề, tên người đăng, môn học hoặc nội dung câu hỏi bên trong)
-    const filtered = term
-      ? groups.filter(
-          (g) =>
-            g.title.toLowerCase().includes(term) ||
-            g.authorName.toLowerCase().includes(term) ||
-            g.subjectName.toLowerCase().includes(term) ||
-            g.matchingQuestionCount > 0
-        )
-      : groups;
+    // Áp dụng tìm kiếm + lọc 3 tầng Khối -> Lớp -> Thư mục lớp
+    const classById = new Map(classes.map((c) => [String(c.id), c]));
+    const assignsByExam = new Map();
+    for (const a of examAssignments) {
+      const eid = String(a.exam_id);
+      if (!assignsByExam.has(eid)) assignsByExam.set(eid, []);
+      assignsByExam.get(eid).push({ ...a, classObj: classById.get(String(a.class_id)) || null });
+    }
+
+    const filtered = groups.filter((g) => {
+      const examObj = g.exam || { title: g.title, grade: '' };
+      const assigns = g.examId ? assignsByExam.get(String(g.examId)) || [] : [];
+      const assignedClsObjs = assigns.map((a) => a.classObj).filter(Boolean);
+      const gId = getExamGradeId(examObj, assignedClsObjs);
+
+      if (selectedGrade !== 'all') {
+        const matchClsG = assignedClsObjs.some((c) => getClassGradeId(c) === selectedGrade);
+        if (gId !== selectedGrade && !matchClsG) return false;
+      }
+      if (selectedClassFilter === 'unassigned') {
+        if (assigns.length > 0) return false;
+      } else if (selectedClassFilter !== 'all') {
+        const inCls = assigns.filter((a) => String(a.class_id) === String(selectedClassFilter));
+        if (inCls.length === 0) return false;
+        if (selectedClassFolderFilter !== 'all') {
+          const matchF = inCls.some((a) =>
+            selectedClassFolderFilter === 'general'
+              ? !a.folder_id
+              : String(a.folder_id || '') === String(selectedClassFolderFilter)
+          );
+          if (!matchF) return false;
+        }
+      }
+      if (!term) return true;
+      return (
+        g.title.toLowerCase().includes(term) ||
+        g.authorName.toLowerCase().includes(term) ||
+        g.subjectName.toLowerCase().includes(term) ||
+        g.matchingQuestionCount > 0
+      );
+    });
 
     // Sắp xếp mới nhất lên trên, đưa bộ câu hỏi rời xuống cuối
     filtered.sort((a, b) => {
@@ -605,7 +677,72 @@ export default function AdminLibrary() {
     });
 
     return filtered;
-  }, [folderAndSubjectQuestions, questionToExamInfo, allExamsMap, usersMap, searchTerm]);
+  }, [
+    folderAndSubjectQuestions,
+    questionToExamInfo,
+    allExamsMap,
+    usersMap,
+    searchTerm,
+    classes,
+    examAssignments,
+    selectedGrade,
+    selectedClassFilter,
+    selectedClassFolderFilter,
+  ]);
+
+  const classesInSelectedGrade = useMemo(() => {
+    if (selectedGrade === 'all') return classes;
+    return classes.filter((cls) => getClassGradeId(cls) === selectedGrade);
+  }, [classes, selectedGrade]);
+
+  const classFoldersInSelectedClass = useMemo(() => {
+    if (selectedClassFilter === 'all' || selectedClassFilter === 'unassigned') return [];
+    return classFolders.filter((f) => String(f.class_id) === String(selectedClassFilter));
+  }, [classFolders, selectedClassFilter]);
+
+  const libraryHierarchyStats = useMemo(() => {
+    const sourceExams = activeTab === 'community' ? publicExams : Object.values(allExamsMap);
+    const classById = new Map(classes.map((c) => [String(c.id), c]));
+    const assignsByExam = new Map();
+    for (const a of examAssignments) {
+      const eid = String(a.exam_id);
+      if (!assignsByExam.has(eid)) assignsByExam.set(eid, []);
+      assignsByExam.get(eid).push({ ...a, classObj: classById.get(String(a.class_id)) || null });
+    }
+
+    const gradeCounts = { all: sourceExams.length, '10': 0, '11': 0, '12': 0, other: 0 };
+    const classCounts = {};
+    let unassignedClassCount = 0;
+
+    for (const ex of sourceExams) {
+      const assigns = assignsByExam.get(String(ex.id)) || [];
+      const clsObjs = assigns.map((a) => a.classObj).filter(Boolean);
+      const gId = getExamGradeId(ex, clsObjs);
+      gradeCounts[gId] = (gradeCounts[gId] || 0) + 1;
+      if (assigns.length === 0) {
+        if (selectedGrade === 'all' || gId === selectedGrade) unassignedClassCount += 1;
+      } else {
+        const seen = new Set();
+        for (const a of assigns) {
+          const cid = String(a.class_id);
+          if (!seen.has(cid)) {
+            seen.add(cid);
+            classCounts[cid] = (classCounts[cid] || 0) + 1;
+          }
+        }
+      }
+    }
+
+    const folderCounts = { general: 0 };
+    if (selectedClassFilter !== 'all' && selectedClassFilter !== 'unassigned') {
+      for (const a of examAssignments) {
+        if (String(a.class_id) !== String(selectedClassFilter)) continue;
+        if (!a.folder_id) folderCounts.general += 1;
+        else folderCounts[String(a.folder_id)] = (folderCounts[String(a.folder_id)] || 0) + 1;
+      }
+    }
+    return { gradeCounts, classCounts, unassignedClassCount, folderCounts };
+  }, [activeTab, publicExams, allExamsMap, classes, examAssignments, selectedGrade, selectedClassFilter]);
 
   // Gom nhóm theo NGƯỜI ĐĂNG (Giáo viên)
   const groupedAuthors = useMemo(() => {
@@ -656,6 +793,7 @@ export default function AdminLibrary() {
   const filteredPublicExams = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
     return publicExams.filter((exam) => {
+      if (selectedGrade !== 'all' && getExamGradeId(exam) !== selectedGrade) return false;
       const authorId = exam.teacher_id ? String(exam.teacher_id) : 'system';
       const authorName =
         (exam.teacher_id && usersMap[String(exam.teacher_id)]) || 'Giáo viên Onl-Learning';
@@ -668,14 +806,14 @@ export default function AdminLibrary() {
       const matchAuthor = filterAuthor === 'all' || authorId === filterAuthor;
       return matchSearch && matchSub && matchAuthor;
     });
-  }, [publicExams, usersMap, searchTerm, filterSubject, filterAuthor]);
+  }, [publicExams, usersMap, searchTerm, filterSubject, filterAuthor, selectedGrade]);
 
   return (
     <div className="space-y-6 pb-10">
       {/* HEADER & TABS */}
       <div className="border-b border-[#AFEEEE]/60 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-[#255456] mb-4">Thư Viện Dữ Liệu</h2>
+          <h2 className="text-2xl font-bold text-[#255456] mb-4">Thư Viện Dữ Liệu (Khối 10 / 11 / 12 → Lớp → Bộ Đề)</h2>
           <div className="flex space-x-8">
             <button
               type="button"
@@ -811,6 +949,36 @@ export default function AdminLibrary() {
           </div>
         )}
       </div>
+
+      {/* CÂY THƯ MỤC 3 TẦNG: KHỐI 10/11/12 -> LỚP -> THƯ MỤC ĐỀ */}
+      <GradeClassFolderExplorer
+        selectedGrade={selectedGrade}
+        onSelectGrade={(g) => {
+          setSelectedGrade(g);
+          setOpenedGroupKey(null);
+        }}
+        gradeCounts={libraryHierarchyStats.gradeCounts}
+        classesInGrade={activeTab === 'my_bank' ? classesInSelectedGrade : []}
+        selectedClassId={selectedClassFilter}
+        onSelectClass={(c) => {
+          setSelectedClassFilter(c);
+          setOpenedGroupKey(null);
+        }}
+        classCounts={libraryHierarchyStats.classCounts}
+        unassignedClassCount={activeTab === 'my_bank' ? libraryHierarchyStats.unassignedClassCount : null}
+        foldersInScope={activeTab === 'my_bank' ? classFoldersInSelectedClass : []}
+        selectedFolderId={selectedClassFolderFilter}
+        onSelectFolder={(f) => {
+          setSelectedClassFolderFilter(f);
+          setOpenedGroupKey(null);
+        }}
+        folderCounts={libraryHierarchyStats.folderCounts}
+        showUnassignedClassOption={activeTab === 'my_bank'}
+        showFolderLevel={activeTab === 'my_bank'}
+        showManageClassesButton={activeTab === 'my_bank'}
+        onClassesMutated={() => fetchMyBankBundle()}
+        itemUnitLabel="đề"
+      />
 
       {loading ? (
         <div className="text-center py-20 text-[#008B8B] font-bold">
@@ -1249,21 +1417,15 @@ export default function AdminLibrary() {
                               </div>
                             </div>
 
-                            {/* Nội dung câu hỏi (KaTeX chuẩn) */}
-                            <div className="font-semibold text-[#255456] text-sm sm:text-base leading-relaxed overflow-x-auto">
-                              <SafeLatex>{q.content}</SafeLatex>
-                            </div>
-
-                            {/* Ảnh minh họa nếu có */}
-                            {q.image_url && (
-                              <div className="flex justify-center py-1">
-                                <img
-                                  src={q.image_url}
-                                  alt={`Hình minh họa câu ${idx + 1}`}
-                                  className="max-h-72 rounded-xl border border-[#AFEEEE] bg-white p-1 object-contain"
-                                />
-                              </div>
-                            )}
+                            {/* Nội dung câu hỏi + Ảnh minh họa đúng vị trí (KaTeX chuẩn) */}
+                            <QuestionContentWithImage
+                              content={q.content}
+                              imageUrl={q.image_url}
+                              imageAlt={`Hình minh họa câu ${idx + 1}`}
+                              contentClassName="font-semibold text-[#255456] text-sm sm:text-base leading-relaxed overflow-x-auto"
+                              imageWrapperClassName="flex justify-center py-1"
+                              imgClassName="max-h-72 rounded-xl border border-[#AFEEEE] bg-white p-1 object-contain"
+                            />
 
                             {/* Đáp án theo từng dạng câu hỏi */}
                             {qType === 'fill_blank' ? (

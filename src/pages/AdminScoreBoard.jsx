@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import {
   Search,
@@ -23,9 +23,35 @@ import {
   AlertTriangle,
   ChevronRight,
   Layers,
+  Radio,
+  BellRing,
+  BellOff,
+  RefreshCw,
+  History,
+  Timer,
 } from 'lucide-react';
 import { fetchFoldersByClassIds } from '../utils/classFolderSync';
 import { exportTableToExcel, exportTableToCsv } from '../utils/excelExport';
+import GradeClassFolderExplorer from '../components/GradeClassFolderExplorer';
+import AttemptHistoryModal from '../components/AttemptHistoryModal';
+import {
+  CLASSES_UPDATED_EVENT,
+  GRADE_BUCKETS,
+  getClassGradeId,
+  getExamGradeId,
+  getGradeLabel,
+} from '../utils/gradeHierarchy';
+import {
+  LIVE_SUBMISSION_DOM_EVENT,
+  formatDurationVN,
+  formatTimeDeltaVN,
+  getDesktopNotificationPermission,
+  getLiveExamWindowInfo,
+  isDesktopAlertEnabled,
+  isDesktopNotificationSupported,
+  requestDesktopNotificationPermission,
+  setDesktopAlertEnabled,
+} from '../utils/liveExamMonitor';
 
 function formatFullDateTime(dateString) {
   if (!dateString) return 'Chưa có';
@@ -75,6 +101,7 @@ function classifyScore(score) {
 }
 
 export default function AdminScoreBoard() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [attempts, setAttempts] = useState([]);
   const [classes, setClasses] = useState([]);
   const [classMembers, setClassMembers] = useState([]);
@@ -82,108 +109,215 @@ export default function AdminScoreBoard() {
   const [examAssignments, setExamAssignments] = useState([]);
   const [subjects, setSubjects] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  // Chế độ tổng quan: mặc định theo từng Đề đã giao / Kỳ kiểm tra
-  const [viewMode, setViewMode] = useState('by_exam'); // 'by_exam' | 'list'
+  // Chế độ xem: 'live' (Theo dõi giờ kiểm tra) | 'by_exam' (Đề theo thư mục Khối->Lớp->Thư mục) | 'list' (Lịch sử làm bài)
+  const initialTab = searchParams.get('tab');
+  const [viewMode, setViewMode] = useState(
+    initialTab === 'live' || initialTab === 'list' ? initialTab : 'by_exam'
+  );
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedClassId, setSelectedClassId] = useState('all');
+  const [selectedGrade, setSelectedGrade] = useState('all'); // 'all' | '10' | '11' | '12' | 'other'
+  const [selectedClassId, setSelectedClassId] = useState('all'); // 'all' | classId | 'unassigned'
   const [selectedSubjectId, setSelectedSubjectId] = useState('all');
   const [selectedFolderId, setSelectedFolderId] = useState('all');
   const [selectedExamId, setSelectedExamId] = useState('all');
 
+  // Theo dõi giờ kiểm tra trực tiếp + Thông báo lên máy
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [liveExamId, setLiveExamId] = useState(() => searchParams.get('examId') || null);
+  const [liveSortMode, setLiveSortMode] = useState('earliest'); // 'earliest' | 'latest' | 'score'
+  const [desktopAlertOn, setDesktopAlertOn] = useState(
+    () => getDesktopNotificationPermission() === 'granted' && isDesktopAlertEnabled()
+  );
+
   // Khi giáo viên bấm vào 1 đề đã giao để xem tổng kết đầy đủ
-  const [openedExamId, setOpenedExamId] = useState(null);
+  const [openedExamId, setOpenedExamId] = useState(() =>
+    searchParams.get('tab') === 'live' ? null : searchParams.get('examId') || null
+  );
   const [detailClassTab, setDetailClassTab] = useState('all'); // 'all' | classId | 'guest'
   const [detailStatusFilter, setDetailStatusFilter] = useState('all'); // 'all' | 'submitted' | 'not_done' | 'late'
+  const [detailSortMode, setDetailSortMode] = useState('earliest'); // 'earliest' | 'latest' | 'score'
   const [detailSearch, setDetailSearch] = useState('');
 
+  // Modal xem lịch sử bài làm chi tiết ngay trong Quản lý Điểm số
+  const [historyModalData, setHistoryModalData] = useState(null); // { attempt, allAttemptsOfStudent, submissionRank, totalSubmissionsInExam }
+
+  // Đồng bộ URL query khi bấm từ thông báo trực tiếp
   useEffect(() => {
-    const fetchAll = async () => {
-      setLoading(true);
+    const tabParam = searchParams.get('tab');
+    const examParam = searchParams.get('examId');
+    if (tabParam === 'live') {
+      setViewMode('live');
+      setOpenedExamId(null);
+      if (examParam) setLiveExamId(examParam);
+    } else if (tabParam === 'list') {
+      setViewMode('list');
+      setOpenedExamId(null);
+    } else if (examParam) {
+      setOpenedExamId(examParam);
+    }
+  }, [searchParams]);
+
+  // Đồng hồ thực 1 giây khi đang ở chế độ Theo dõi giờ kiểm tra
+  useEffect(() => {
+    if (viewMode !== 'live') return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [viewMode]);
+
+  useEffect(() => {
+    const syncAlertPref = () =>
+      setDesktopAlertOn(getDesktopNotificationPermission() === 'granted' && isDesktopAlertEnabled());
+    window.addEventListener('onl-desktop-alert-pref-changed', syncAlertPref);
+    return () => window.removeEventListener('onl-desktop-alert-pref-changed', syncAlertPref);
+  }, []);
+
+  const handleToggleDesktopAlert = async () => {
+    if (!isDesktopNotificationSupported()) {
+      alert('Trình duyệt hiện tại không hỗ trợ thông báo đẩy lên máy tính.');
+      return;
+    }
+    if (desktopAlertOn) {
+      setDesktopAlertEnabled(false);
+      setDesktopAlertOn(false);
+      return;
+    }
+    const perm = await requestDesktopNotificationPermission();
+    if (perm === 'granted') {
+      setDesktopAlertOn(true);
       try {
-        const teacherId = localStorage.getItem('user_id');
-        const role = localStorage.getItem('user_role');
+        new window.Notification('🔔 Đã bật thông báo nộp bài lên máy!', {
+          body: 'Mỗi khi có học sinh nộp bài kiểm tra, thông báo sẽ hiện ngay lên màn hình máy tính.',
+        });
+      } catch {
+        // ignore
+      }
+    } else if (perm === 'denied') {
+      alert('Trình duyệt đang chặn thông báo. Bấm biểu tượng ổ khóa trên thanh địa chỉ và chọn Cho phép (Allow) thông báo nhé!');
+    }
+  };
 
-        let classQuery = supabase.from('classes').select('*').order('created_at', { ascending: false });
-        if (teacherId && role !== 'super_admin') {
-          classQuery = classQuery.eq('teacher_id', teacherId);
-        }
+  const fetchAll = useCallback(async (silent = false) => {
+    if (silent) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const teacherId = localStorage.getItem('user_id');
+      const role = localStorage.getItem('user_role');
 
-        const [attRes, clsRes, subRes] = await Promise.all([
-          supabase
-            .from('student_attempts')
-            .select(
-              `
-              id, exam_id, student_id, total_score, end_time, status,
-              exams ( id, title, grade, duration, total_questions, start_time, end_time, subject_id, subjects(id, name) ),
-              users ( id, full_name, email, phone_number )
+      let classQuery = supabase.from('classes').select('*').order('created_at', { ascending: false });
+      if (teacherId && role !== 'super_admin') {
+        classQuery = classQuery.eq('teacher_id', teacherId);
+      }
+
+      const [attRes, clsRes, subRes] = await Promise.all([
+        supabase
+          .from('student_attempts')
+          .select(
             `
-            )
-            .order('end_time', { ascending: false }),
-          classQuery,
-          supabase.from('subjects').select('*').order('name'),
-        ]);
+            id, exam_id, student_id, total_score, end_time, status, answers_json,
+            exams ( id, title, grade, duration, total_questions, start_time, end_time, subject_id, subjects(id, name) ),
+            users ( id, full_name, email, phone_number )
+          `
+          )
+          .order('end_time', { ascending: false }),
+        classQuery,
+        supabase.from('subjects').select('*').order('name'),
+      ]);
 
-        if (attRes.error) throw attRes.error;
-        const clsList = clsRes.data || [];
-        setAttempts(attRes.data || []);
-        setClasses(clsList);
-        setSubjects(subRes.data || []);
+      let attemptsData = attRes.data || [];
+      if (attRes.error) {
+        const fallbackAtt = await supabase
+          .from('student_attempts')
+          .select(
+            `
+            id, exam_id, student_id, total_score, end_time, status,
+            exams ( id, title, grade, duration, total_questions, start_time, end_time, subject_id, subjects(id, name) ),
+            users ( id, full_name, email, phone_number )
+          `
+          )
+          .order('end_time', { ascending: false });
+        if (fallbackAtt.error) throw fallbackAtt.error;
+        attemptsData = fallbackAtt.data || [];
+      }
 
-        // Tải danh sách đề đã giao cho lớp (fallback nếu cột folder_id / assigned_at chưa có)
-        let assignQuery = supabase
+      const clsList = clsRes.data || [];
+      setAttempts(attemptsData);
+      setClasses(clsList);
+      setSubjects(subRes.data || []);
+
+      // Tải danh sách đề đã giao cho lớp (fallback nếu cột folder_id / assigned_at chưa có)
+      let assignQuery = supabase
+        .from('exam_assignments')
+        .select(
+          `
+          id, class_id, exam_id, folder_id, deadline, assigned_at,
+          exams ( id, title, grade, duration, total_questions, start_time, end_time, subject_id, subjects(id, name) ),
+          classes ( id, name, invite_code )
+        `
+        )
+        .order('assigned_at', { ascending: false });
+
+      let { data: assignData, error: assignErr } = await assignQuery;
+      if (assignErr) {
+        const fallback = await supabase
           .from('exam_assignments')
           .select(
             `
-            id, class_id, exam_id, folder_id, deadline, assigned_at,
+            id, class_id, exam_id, deadline,
             exams ( id, title, grade, duration, total_questions, start_time, end_time, subject_id, subjects(id, name) ),
             classes ( id, name, invite_code )
           `
-          )
-          .order('assigned_at', { ascending: false });
-
-        let { data: assignData, error: assignErr } = await assignQuery;
-        if (assignErr) {
-          const fallback = await supabase
-            .from('exam_assignments')
-            .select(
-              `
-              id, class_id, exam_id, deadline,
-              exams ( id, title, grade, duration, total_questions, start_time, end_time, subject_id, subjects(id, name) ),
-              classes ( id, name, invite_code )
-            `
-            );
-          assignData = fallback.data || [];
-        }
-
-        const classIdSet = new Set(clsList.map((c) => String(c.id)));
-        const scopedAssignments =
-          role === 'super_admin' || classIdSet.size === 0
-            ? assignData || []
-            : (assignData || []).filter((a) => classIdSet.has(String(a.class_id)));
-        setExamAssignments(scopedAssignments);
-
-        const classIds = clsList.map((c) => c.id);
-        if (classIds.length > 0) {
-          const [{ data: memData }, folderRes] = await Promise.all([
-            supabase
-              .from('class_members')
-              .select('id, class_id, student_id, joined_at, users(id, full_name, email, phone_number)')
-              .in('class_id', classIds),
-            fetchFoldersByClassIds(classIds),
-          ]);
-          setClassMembers(memData || []);
-          setClassFolders(folderRes.folders || []);
-        }
-      } catch (error) {
-        console.error('Lỗi lấy bảng điểm:', error.message);
-      } finally {
-        setLoading(false);
+          );
+        assignData = fallback.data || [];
       }
-    };
 
-    fetchAll();
+      const classIdSet = new Set(clsList.map((c) => String(c.id)));
+      const scopedAssignments =
+        role === 'super_admin' || classIdSet.size === 0
+          ? assignData || []
+          : (assignData || []).filter((a) => classIdSet.has(String(a.class_id)));
+      setExamAssignments(scopedAssignments);
+
+      const classIds = clsList.map((c) => c.id);
+      if (classIds.length > 0) {
+        const [{ data: memData }, folderRes] = await Promise.all([
+          supabase
+            .from('class_members')
+            .select('id, class_id, student_id, joined_at, users(id, full_name, email, phone_number)')
+            .in('class_id', classIds),
+          fetchFoldersByClassIds(classIds),
+        ]);
+        setClassMembers(memData || []);
+        setClassFolders(folderRes.folders || []);
+      }
+    } catch (error) {
+      console.error('Lỗi lấy bảng điểm:', error.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchAll(false);
+  }, [fetchAll]);
+
+  // Tự động cập nhật ngay lập tức khi có học sinh vừa nộp bài hoặc giáo viên vừa thêm/sửa/xóa lớp
+  useEffect(() => {
+    const onLiveSub = () => fetchAll(true);
+    window.addEventListener(LIVE_SUBMISSION_DOM_EVENT, onLiveSub);
+    window.addEventListener(CLASSES_UPDATED_EVENT, onLiveSub);
+    let pollTimer = null;
+    if (viewMode === 'live') {
+      pollTimer = setInterval(() => fetchAll(true), 15000);
+    }
+    return () => {
+      window.removeEventListener(LIVE_SUBMISSION_DOM_EVENT, onLiveSub);
+      window.removeEventListener(CLASSES_UPDATED_EVENT, onLiveSub);
+      if (pollTimer) clearInterval(pollTimer);
+    };
+  }, [fetchAll, viewMode]);
 
   // Bản đồ học sinh -> danh sách lớp đang theo học
   const classesByStudentId = useMemo(() => {
@@ -219,9 +353,68 @@ export default function AdminScoreBoard() {
   }, [classFolders]);
 
   const foldersInSelectedClass = useMemo(() => {
-    if (selectedClassId === 'all') return [];
+    if (selectedClassId === 'all' || selectedClassId === 'unassigned') return [];
     return classFolders.filter((f) => String(f.class_id) === String(selectedClassId));
   }, [classFolders, selectedClassId]);
+
+  // Danh sách lớp thuộc Khối đang chọn (Cấp 2)
+  const classesInSelectedGrade = useMemo(() => {
+    if (selectedGrade === 'all') return classes;
+    return classes.filter((cls) => getClassGradeId(cls) === selectedGrade);
+  }, [classes, selectedGrade]);
+
+  // Bản đồ thứ tự nộp bài theo thời gian (#1 nộp sớm nhất -> #N nộp sau cùng) cho từng đề thi
+  const submissionOrderByAttemptId = useMemo(() => {
+    const byExam = new Map();
+    for (const att of attempts) {
+      const eid = String(att.exam_id || '');
+      if (!byExam.has(eid)) byExam.set(eid, []);
+      byExam.get(eid).push(att);
+    }
+    const orderMap = new Map();
+    for (const [, list] of byExam.entries()) {
+      const sorted = [...list].sort(
+        (a, b) => new Date(a.end_time || 0).getTime() - new Date(b.end_time || 0).getTime()
+      );
+      const firstMs = sorted[0]?.end_time ? new Date(sorted[0].end_time).getTime() : null;
+      sorted.forEach((att, idx) => {
+        const curMs = att.end_time ? new Date(att.end_time).getTime() : null;
+        const deltaMs = firstMs && curMs ? Math.max(0, curMs - firstMs) : 0;
+        orderMap.set(att.id, {
+          rank: idx + 1,
+          total: sorted.length,
+          deltaMs,
+        });
+      });
+    }
+    return orderMap;
+  }, [attempts]);
+
+  const openAttemptHistory = useCallback(
+    (attemptObj, overrideClassName = '') => {
+      if (!attemptObj) return;
+      const sameStudentAttempts = attempts
+        .filter(
+          (a) =>
+            String(a.exam_id) === String(attemptObj.exam_id) &&
+            String(a.student_id) === String(attemptObj.student_id)
+        )
+        .sort((a, b) => new Date(a.end_time || 0) - new Date(b.end_time || 0));
+      const orderInfo = submissionOrderByAttemptId.get(attemptObj.id);
+      const sClasses = classesByStudentId.get(String(attemptObj.student_id)) || [];
+      const resolvedClassName =
+        overrideClassName ||
+        (sClasses.length > 0 ? sClasses.map((c) => c.name).join(', ') : attemptObj.answers_json?.className || 'Tự do');
+
+      setHistoryModalData({
+        attempt: { ...attemptObj, _className: resolvedClassName },
+        allAttemptsOfStudent: sameStudentAttempts.map((a) => ({ ...a, _className: resolvedClassName })),
+        submissionRank: orderInfo?.rank || null,
+        totalSubmissionsInExam: orderInfo?.total || null,
+      });
+    },
+    [attempts, submissionOrderByAttemptId, classesByStudentId]
+  );
 
   // =========================================================================
   // GOM TỔNG HỢP THEO TỪNG ĐỀ ĐÃ GIAO / KỲ KIỂM TRA
@@ -307,8 +500,19 @@ export default function AdminScoreBoard() {
             .filter(Boolean)
             .sort((a, b) => new Date(a) - new Date(b))[0] || entry.examEndTime || null;
 
+        const assignedClassObjects = assignedClasses.map((ac) => ({
+          id: ac.classId,
+          name: ac.className,
+        }));
+        const gradeId = getExamGradeId(
+          { grade: entry.grade, title: entry.examTitle },
+          assignedClassObjects
+        );
+
         return {
           ...entry,
+          gradeId,
+          gradeLabel: getGradeLabel(gradeId),
           assignedClasses,
           totalAssignedStudents: uniqueAssignedStudents.size,
           submittedAssignedCount: submittedAssignedStudents.size,
@@ -328,22 +532,64 @@ export default function AdminScoreBoard() {
       });
   }, [examAssignments, attempts, classes, membersByClassId, folderNameById]);
 
+  // Đếm số đề cho cây thư mục 3 tầng: Khối -> Lớp -> Thư mục
+  const folderExplorerStats = useMemo(() => {
+    const gradeCounts = { all: examSummaries.length, '10': 0, '11': 0, '12': 0, other: 0 };
+    const classCounts = {};
+    let unassignedClassCount = 0;
+
+    for (const ex of examSummaries) {
+      gradeCounts[ex.gradeId] = (gradeCounts[ex.gradeId] || 0) + 1;
+      if (ex.assignedClasses.length === 0) {
+        if (selectedGrade === 'all' || ex.gradeId === selectedGrade) {
+          unassignedClassCount += 1;
+        }
+      } else {
+        for (const ac of ex.assignedClasses) {
+          classCounts[String(ac.classId)] = (classCounts[String(ac.classId)] || 0) + 1;
+        }
+      }
+    }
+
+    const folderCounts = { general: 0 };
+    if (selectedClassId !== 'all' && selectedClassId !== 'unassigned') {
+      for (const ex of examSummaries) {
+        for (const ac of ex.assignedClasses) {
+          if (String(ac.classId) !== String(selectedClassId)) continue;
+          if (!ac.folderId) folderCounts.general += 1;
+          else folderCounts[String(ac.folderId)] = (folderCounts[String(ac.folderId)] || 0) + 1;
+        }
+      }
+    }
+
+    return { gradeCounts, classCounts, unassignedClassCount, folderCounts };
+  }, [examSummaries, selectedGrade, selectedClassId]);
+
   const examOptions = useMemo(
     () => examSummaries.map((e) => ({ id: e.examId, title: e.examTitle })),
     [examSummaries]
   );
 
-  // Lọc danh sách Đề đã giao / Kỳ kiểm tra
+  // Lọc danh sách Đề đã giao / Kỳ kiểm tra theo Khối -> Lớp -> Thư mục -> Môn -> Tìm kiếm
   const filteredExamSummaries = useMemo(() => {
     const kw = searchTerm.trim().toLowerCase();
     return examSummaries.filter((item) => {
+      if (selectedGrade !== 'all') {
+        const matchGradeDirect = item.gradeId === selectedGrade;
+        const matchGradeByClass = item.assignedClasses.some(
+          (ac) => getClassGradeId({ id: ac.classId, name: ac.className }) === selectedGrade
+        );
+        if (!matchGradeDirect && !matchGradeByClass) return false;
+      }
       if (selectedSubjectId !== 'all' && String(item.subjectId) !== String(selectedSubjectId)) {
         return false;
       }
       if (selectedExamId !== 'all' && String(item.examId) !== String(selectedExamId)) {
         return false;
       }
-      if (selectedClassId !== 'all') {
+      if (selectedClassId === 'unassigned') {
+        if (item.assignedClasses.length > 0) return false;
+      } else if (selectedClassId !== 'all') {
         const hasAssigned = item.assignedClasses.some(
           (c) => String(c.classId) === String(selectedClassId)
         );
@@ -380,6 +626,7 @@ export default function AdminScoreBoard() {
     });
   }, [
     examSummaries,
+    selectedGrade,
     selectedSubjectId,
     selectedExamId,
     selectedClassId,
@@ -388,11 +635,11 @@ export default function AdminScoreBoard() {
     classesByStudentId,
   ]);
 
-  // Lọc danh sách lượt nộp phẳng (View 2)
+  // Lọc danh sách lượt nộp lịch sử (Tab 3) theo Khối -> Lớp -> Thư mục -> Môn -> Đề
   const filteredAttempts = useMemo(() => {
     const kw = searchTerm.trim().toLowerCase();
     let allowedExamIdsByFolder = null;
-    if (selectedClassId !== 'all' && selectedFolderId !== 'all') {
+    if (selectedClassId !== 'all' && selectedClassId !== 'unassigned' && selectedFolderId !== 'all') {
       allowedExamIdsByFolder = new Set(
         examAssignments
           .filter(
@@ -408,7 +655,14 @@ export default function AdminScoreBoard() {
 
     return attempts.filter((item) => {
       const studentClasses = classesByStudentId.get(String(item.student_id)) || [];
-      if (selectedClassId !== 'all') {
+      if (selectedGrade !== 'all') {
+        const examG = getExamGradeId(item.exams, studentClasses);
+        const matchClsGrade = studentClasses.some((c) => getClassGradeId(c) === selectedGrade);
+        if (examG !== selectedGrade && !matchClsGrade) return false;
+      }
+      if (selectedClassId === 'unassigned') {
+        if (studentClasses.length > 0) return false;
+      } else if (selectedClassId !== 'all') {
         const inSelected = studentClasses.some((c) => String(c.id) === String(selectedClassId));
         if (!inSelected) return false;
       }
@@ -439,12 +693,110 @@ export default function AdminScoreBoard() {
     attempts,
     classesByStudentId,
     examAssignments,
+    selectedGrade,
     selectedClassId,
     selectedFolderId,
     selectedSubjectId,
     selectedExamId,
     searchTerm,
   ]);
+
+  // Danh sách các bài kiểm tra cho Tab "🔴 Theo Dõi Giờ Kiểm Tra" (ưu tiên bài ĐANG THI lên đầu!)
+  const liveExamCards = useMemo(() => {
+    const priority = { live: 0, upcoming: 1, open: 2, ended: 3 };
+    return filteredExamSummaries
+      .map((ex) => ({
+        ...ex,
+        windowInfo: getLiveExamWindowInfo(ex, nowMs),
+      }))
+      .sort((a, b) => {
+        const pDiff = (priority[a.windowInfo.phase] ?? 9) - (priority[b.windowInfo.phase] ?? 9);
+        if (pDiff !== 0) return pDiff;
+        const tA = new Date(a.latestAttemptTime || a.latestAssignedAt || 0).getTime();
+        const tB = new Date(b.latestAttemptTime || b.latestAssignedAt || 0).getTime();
+        return tB - tA;
+      });
+  }, [filteredExamSummaries, nowMs]);
+
+  const activeLiveExam = useMemo(() => {
+    if (liveExamCards.length === 0) return null;
+    if (liveExamId) {
+      const found = liveExamCards.find((c) => String(c.examId) === String(liveExamId));
+      if (found) return found;
+    }
+    return liveExamCards[0];
+  }, [liveExamCards, liveExamId]);
+
+  const liveMonitorTimeline = useMemo(() => {
+    if (!activeLiveExam) return { submittedRows: [], pendingStudents: [] };
+
+    const chrono = [...activeLiveExam.attempts].sort(
+      (a, b) => new Date(a.end_time || 0).getTime() - new Date(b.end_time || 0).getTime()
+    );
+    const firstMs = chrono[0]?.end_time ? new Date(chrono[0].end_time).getTime() : null;
+    const deadlineMs = activeLiveExam.nearestDeadline
+      ? new Date(activeLiveExam.nearestDeadline).getTime()
+      : null;
+
+    const submittedRows = chrono.map((att, idx) => {
+      const meta = att.answers_json || {};
+      const sClasses = classesByStudentId.get(String(att.student_id)) || [];
+      const className =
+        sClasses.length > 0 ? sClasses.map((c) => c.name).join(', ') : meta.className || 'Tự do';
+      const endMs = att.end_time ? new Date(att.end_time).getTime() : null;
+      const startMs = meta.startedAt ? new Date(meta.startedAt).getTime() : null;
+      const durationSeconds =
+        meta.durationSeconds ??
+        (startMs && endMs ? Math.max(0, Math.round((endMs - startMs) / 1000)) : null);
+      const isLate = Boolean(meta.isLate || (deadlineMs && endMs && endMs > deadlineMs));
+
+      return {
+        attempt: att,
+        attemptId: att.id,
+        rank: idx + 1,
+        deltaMs: firstMs && endMs ? Math.max(0, endMs - firstMs) : 0,
+        studentId: String(att.student_id),
+        studentName: att.users?.full_name || meta.studentName || 'Học sinh ẩn danh',
+        contact: att.users?.email || att.users?.phone_number || '—',
+        className,
+        gradeLabel: activeLiveExam.gradeLabel,
+        subjectName: activeLiveExam.subjectName,
+        startedAt: meta.startedAt || null,
+        submittedAt: att.end_time,
+        durationSeconds,
+        score: Number(att.total_score ?? 0),
+        isLate,
+        violations: Number(meta.violations || 0),
+      };
+    });
+
+    const sortedRows = [...submittedRows];
+    if (liveSortMode === 'latest') {
+      sortedRows.sort((a, b) => b.rank - a.rank);
+    } else if (liveSortMode === 'score') {
+      sortedRows.sort((a, b) => b.score - a.score || a.rank - b.rank);
+    }
+
+    // Học sinh thuộc các lớp được giao đề nhưng CHƯA NỘP bài
+    const submittedIds = new Set(submittedRows.map((r) => r.studentId));
+    const pendingStudents = [];
+    const seenPending = new Set();
+    for (const ac of activeLiveExam.assignedClasses) {
+      for (const m of membersByClassId.get(String(ac.classId)) || []) {
+        const sid = String(m.student_id);
+        if (submittedIds.has(sid) || seenPending.has(sid)) continue;
+        seenPending.add(sid);
+        pendingStudents.push({
+          studentId: sid,
+          studentName: m.users?.full_name || 'Học sinh chưa cập nhật tên',
+          contact: m.users?.email || m.users?.phone_number || '—',
+          className: ac.className,
+        });
+      }
+    }
+
+    return { submittedRows: sortedRows, pendingStudents };
+  }, [activeLiveExam, classesByStudentId, membersByClassId, liveSortMode]);
 
   // =========================================================================
   // TỔNG KẾT CHI TIẾT KHI BẤM VÀO 1 ĐỀ ĐÃ GIAO (CHIA THEO TỪNG LỚP)
@@ -481,17 +833,28 @@ export default function AdminScoreBoard() {
         submittedStudentIds.add(sid);
         const submitMs = att.end_time ? new Date(att.end_time).getTime() : null;
         const isLate = Boolean(deadlineMs && submitMs && submitMs > deadlineMs);
+        const orderInfo = submissionOrderByAttemptId.get(att.id);
+        const meta = att.answers_json || {};
+        const startMs = meta.startedAt ? new Date(meta.startedAt).getTime() : null;
+        const durationSeconds =
+          meta.durationSeconds ??
+          (startMs && submitMs ? Math.max(0, Math.round((submitMs - startMs) / 1000)) : null);
         rows.push({
           rowKey: `att-${att.id}`,
           attemptId: att.id,
+          attemptObj: att,
           studentId: sid,
-          studentName: att.users?.full_name || 'Học sinh ẩn danh',
+          studentName: att.users?.full_name || meta.studentName || 'Học sinh ẩn danh',
           contact: att.users?.email || att.users?.phone_number || '—',
           className,
           subjectName: openedExam.subjectName,
           examTitle: openedExam.examTitle,
           score: Number(att.total_score ?? 0),
+          startedAt: meta.startedAt || null,
           submittedAt: att.end_time,
+          durationSeconds,
+          submissionRank: orderInfo?.rank || null,
+          deltaMs: orderInfo?.deltaMs ?? 0,
           status: 'submitted',
           isLate,
           attemptNumber: attemptOrderMap.get(att.id) || 1,
@@ -620,29 +983,41 @@ export default function AdminScoreBoard() {
     }
 
     return sections;
-  }, [openedExam, classes, membersByClassId, classesByStudentId, folderNameById]);
+  }, [openedExam, classes, membersByClassId, classesByStudentId, folderNameById, submissionOrderByAttemptId]);
 
   const filteredDetailSections = useMemo(() => {
     const kw = detailSearch.trim().toLowerCase();
     return openedExamSections
       .filter((sec) => detailClassTab === 'all' || sec.key === detailClassTab)
       .map((sec) => {
-        const rows = sec.rows.filter((r) => {
-          if (detailStatusFilter === 'submitted' && r.status !== 'submitted') return false;
-          if (detailStatusFilter === 'not_done' && r.status !== 'not_done') return false;
-          if (detailStatusFilter === 'late' && !r.isLate) return false;
-          if (kw) {
-            const hit =
-              r.studentName.toLowerCase().includes(kw) ||
-              r.contact.toLowerCase().includes(kw) ||
-              r.className.toLowerCase().includes(kw);
-            if (!hit) return false;
-          }
-          return true;
-        });
+        const rows = sec.rows
+          .filter((r) => {
+            if (detailStatusFilter === 'submitted' && r.status !== 'submitted') return false;
+            if (detailStatusFilter === 'not_done' && r.status !== 'not_done') return false;
+            if (detailStatusFilter === 'late' && !r.isLate) return false;
+            if (kw) {
+              const hit =
+                r.studentName.toLowerCase().includes(kw) ||
+                r.contact.toLowerCase().includes(kw) ||
+                r.className.toLowerCase().includes(kw);
+              if (!hit) return false;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            if (a.status !== b.status) return a.status === 'submitted' ? -1 : 1;
+            if (a.status !== 'submitted') return 0;
+            if (detailSortMode === 'earliest') {
+              return (a.submissionRank || 9999) - (b.submissionRank || 9999);
+            }
+            if (detailSortMode === 'score') {
+              return (b.score || 0) - (a.score || 0);
+            }
+            return new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime();
+          });
         return { ...sec, filteredRows: rows };
       });
-  }, [openedExamSections, detailClassTab, detailStatusFilter, detailSearch]);
+  }, [openedExamSections, detailClassTab, detailStatusFilter, detailSearch, detailSortMode]);
 
   // Thống kê KPI tổng cho màn chi tiết đề đang mở (theo tab lớp đang chọn)
   const detailKpi = useMemo(() => {
@@ -990,7 +1365,7 @@ export default function AdminScoreBoard() {
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5 items-center">
               {[
                 { id: 'all', label: 'Tất cả' },
                 { id: 'submitted', label: 'Đã nộp' },
@@ -1010,6 +1385,17 @@ export default function AdminScoreBoard() {
                   {st.label}
                 </button>
               ))}
+
+              <select
+                value={detailSortMode}
+                onChange={(e) => setDetailSortMode(e.target.value)}
+                className="px-3 py-2 rounded-xl text-xs font-bold border border-[#48D1CC] bg-[#F4FAFA] text-[#007575] outline-none"
+                title="Sắp xếp thứ tự học sinh"
+              >
+                <option value="earliest">⏱️ Nộp sớm nhất trước (#1, #2...)</option>
+                <option value="latest">🆕 Mới nộp nhất lên đầu</option>
+                <option value="score">🏆 Điểm cao → Thấp</option>
+              </select>
             </div>
           </div>
         </div>
@@ -1073,26 +1459,48 @@ export default function AdminScoreBoard() {
                     <table className="w-full text-left text-sm min-w-[920px]">
                       <thead className="bg-[#F4FAFA]/70 border-b border-gray-100 text-[11px] text-[#5F9EA0] uppercase">
                         <tr>
-                          <th className="p-3.5">STT</th>
+                          <th className="p-3.5">Thứ tự nộp</th>
                           <th className="p-3.5">Học sinh</th>
                           <th className="p-3.5">Lớp</th>
                           <th className="p-3.5">Môn học</th>
-                          <th className="p-3.5">Tên kỳ kiểm tra</th>
                           <th className="p-3.5 text-center">Điểm & Xếp loại</th>
-                          <th className="p-3.5">Thời gian làm / nộp</th>
+                          <th className="p-3.5">Giờ nộp & Thời gian làm</th>
                           <th className="p-3.5">Trạng thái</th>
-                          <th className="p-3.5 text-right">Xem bài</th>
+                          <th className="p-3.5 text-right">Lịch sử bài làm</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
-                        {sec.filteredRows.map((row, idx) => {
+                        {sec.filteredRows.map((row) => {
                           const rank = classifyScore(row.score);
                           return (
                             <tr
                               key={row.rowKey}
                               className="hover:bg-[#F4FAFA]/75 transition-colors"
                             >
-                              <td className="p-3.5 font-bold text-gray-400">{idx + 1}</td>
+                              <td className="p-3.5 whitespace-nowrap">
+                                {row.submissionRank ? (
+                                  <div>
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-black ${
+                                        row.submissionRank === 1
+                                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                          : row.submissionRank === 2
+                                          ? 'bg-slate-100 text-slate-700 border border-slate-300'
+                                          : row.submissionRank === 3
+                                          ? 'bg-orange-100 text-orange-800 border border-orange-300'
+                                          : 'bg-[#F4FAFA] text-[#007575] border border-[#AFEEEE]'
+                                      }`}
+                                    >
+                                      #{row.submissionRank}
+                                    </span>
+                                    <div className="text-[10px] text-[#5F9EA0] font-semibold mt-0.5">
+                                      {row.submissionRank === 1 ? 'Nộp đầu tiên' : formatTimeDeltaVN(row.deltaMs)}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-gray-300 font-bold">—</span>
+                                )}
+                              </td>
                               <td className="p-3.5">
                                 <div className="font-bold text-[#255456] flex items-center gap-1.5">
                                   <span>{row.studentName}</span>
@@ -1111,9 +1519,6 @@ export default function AdminScoreBoard() {
                               </td>
                               <td className="p-3.5 text-xs font-bold text-[#367588]">
                                 {row.subjectName}
-                              </td>
-                              <td className="p-3.5 text-xs font-semibold text-[#255456] max-w-[200px] truncate" title={row.examTitle}>
-                                {row.examTitle}
                               </td>
                               <td className="p-3.5 text-center">
                                 {row.status === 'submitted' ? (
@@ -1136,12 +1541,13 @@ export default function AdminScoreBoard() {
                                   <div className="space-y-0.5">
                                     <div className="text-xs font-black text-[#255456] flex items-center gap-1">
                                       <Clock size={12} className="text-[#008B8B]" />
-                                      {formatTimeOnly(row.submittedAt)}
+                                      {formatTimeOnly(row.submittedAt)} • {formatDateOnly(row.submittedAt)}
                                     </div>
-                                    <div className="text-[11px] text-gray-500 flex items-center gap-1">
-                                      <Calendar size={11} className="text-[#5F9EA0]" />
-                                      {formatDateOnly(row.submittedAt)}
-                                    </div>
+                                    {row.durationSeconds ? (
+                                      <div className="text-[11px] font-bold text-[#007575] flex items-center gap-1">
+                                        <Timer size={11} /> Làm trong: {formatDurationVN(row.durationSeconds)}
+                                      </div>
+                                    ) : null}
                                   </div>
                                 ) : (
                                   <span className="text-xs text-gray-400">Chưa làm bài</span>
@@ -1164,12 +1570,22 @@ export default function AdminScoreBoard() {
                               </td>
                               <td className="p-3.5 text-right">
                                 {row.attemptId ? (
-                                  <Link
-                                    to={`/result?attemptId=${row.attemptId}`}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#AFEEEE]/45 hover:bg-[#008B8B] text-[#007575] hover:text-white text-xs font-bold transition-colors whitespace-nowrap"
-                                  >
-                                    <Eye size={13} /> Xem lỗi sai
-                                  </Link>
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => openAttemptHistory(row.attemptObj, row.className)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-bold transition-colors whitespace-nowrap"
+                                    >
+                                      <History size={13} /> Lịch sử bài
+                                    </button>
+                                    <Link
+                                      to={`/result?attemptId=${row.attemptId}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#AFEEEE]/45 hover:bg-[#008B8B] text-[#007575] hover:text-white text-xs font-bold transition-colors whitespace-nowrap"
+                                      title="Mở trang kết quả đầy đủ"
+                                    >
+                                      <Eye size={13} />
+                                    </Link>
+                                  </div>
                                 ) : (
                                   <span className="text-xs text-gray-300">—</span>
                                 )}
@@ -1185,100 +1601,163 @@ export default function AdminScoreBoard() {
             ))
           )}
         </div>
+
+        {historyModalData && (
+          <AttemptHistoryModal
+            attempt={historyModalData.attempt}
+            allAttemptsOfStudent={historyModalData.allAttemptsOfStudent}
+            submissionRank={historyModalData.submissionRank}
+            totalSubmissionsInExam={historyModalData.totalSubmissionsInExam}
+            onClose={() => setHistoryModalData(null)}
+          />
+        )}
       </div>
     );
   }
 
   // =========================================================================
-  // RENDER MÀN HÌNH CHÍNH: DANH SÁCH ĐỀ ĐÃ GIAO / KỲ KIỂM TRA & BẢNG TỔNG HỢP
+  // RENDER MÀN HÌNH CHÍNH: THƯ MỤC KHỐI->LỚP->THƯ MỤC + THEO DÕI THI + LỊCH SỬ
   // =========================================================================
+  const liveCountNow = liveExamCards.filter((c) => c.windowInfo.phase === 'live').length;
+
   return (
-    <div className="space-y-6 pb-4">
-      {/* HEADER + CHUYỂN CHẾ ĐỘ + NÚT XUẤT EXCEL */}
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-[#AFEEEE]/60 pb-5">
+    <div className="space-y-5 pb-4">
+      {/* HEADER + CHUYỂN 3 CHẾ ĐỘ + BẬT THÔNG BÁO MÁY + XUẤT EXCEL */}
+      <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 border-b border-[#AFEEEE]/60 pb-5">
         <div>
           <h2 className="text-2xl font-black text-[#255456] flex items-center gap-2">
-            <BarChart3 className="text-[#008B8B]" size={26} /> Quản lý Điểm Số & Tổng Kết Kỳ Thi
+            <BarChart3 className="text-[#008B8B]" size={26} /> Quản lý Điểm Số, Giờ Thi &amp; Lịch Sử
           </h2>
           <p className="text-gray-500 text-sm mt-1">
-            Bấm vào bất kỳ đề đã giao nào để xem tổng kết chi tiết theo từng lớp, môn học, điểm và giờ làm bài • Tổng{' '}
+            Phân loại theo <strong>Khối 10/11/12 → Lớp → Thư mục đề</strong> • Theo dõi trực tiếp ai nộp trước/sau • Tổng{' '}
             <strong>{filteredAttempts.length}</strong> lượt nộp • TB:{' '}
             <strong className="text-[#008B8B]">{overallAvgScore} / 10</strong>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex bg-[#F4FAFA] p-1 rounded-xl border border-[#AFEEEE] text-xs font-bold">
+          <div className="flex flex-wrap bg-[#F4FAFA] p-1 rounded-xl border border-[#AFEEEE] text-xs font-bold gap-1">
             <button
               type="button"
-              onClick={() => setViewMode('by_exam')}
+              onClick={() => {
+                setViewMode('live');
+                setSearchParams({ tab: 'live' });
+              }}
+              className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
+                viewMode === 'live'
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : 'text-red-600 hover:bg-red-50'
+              }`}
+            >
+              <Radio size={14} className={liveCountNow > 0 ? 'animate-pulse' : ''} />
+              Theo dõi giờ thi {liveCountNow > 0 ? `(${liveCountNow} đang thi)` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('by_exam');
+                setSearchParams({});
+              }}
               className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
                 viewMode === 'by_exam' ? 'bg-[#008B8B] text-white shadow-xs' : 'text-[#367588]'
               }`}
             >
-              <Layers size={14} /> Đề đã giao ({filteredExamSummaries.length})
+              <Layers size={14} /> Đề theo thư mục ({filteredExamSummaries.length})
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('list')}
+              onClick={() => {
+                setViewMode('list');
+                setSearchParams({ tab: 'list' });
+              }}
               className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
                 viewMode === 'list' ? 'bg-[#008B8B] text-white shadow-xs' : 'text-[#367588]'
               }`}
             >
-              <FileText size={14} /> Tất cả lượt nộp ({filteredAttempts.length})
+              <History size={14} /> Lịch sử bài làm ({filteredAttempts.length})
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => handleExportOverall('xls')}
-            className="flex items-center gap-2 bg-[#006D5B] text-white px-4 py-2.5 rounded-xl hover:bg-[#255456] shadow-sm font-bold text-xs sm:text-sm transition-colors"
+            onClick={handleToggleDesktopAlert}
+            className={`px-3.5 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 border transition-all ${
+              desktopAlertOn
+                ? 'bg-[#7FFFD4]/35 text-[#006D5B] border-[#20B2AA]'
+                : 'bg-white text-[#367588] border-[#AFEEEE] hover:border-[#008B8B]'
+            }`}
+            title="Bật thông báo nổi lên màn hình máy tính mỗi khi học sinh nộp bài"
           >
-            <FileSpreadsheet size={16} /> Xuất Excel (.xls)
+            {desktopAlertOn ? (
+              <>
+                <BellRing size={14} className="text-[#008B8B]" /> Thông báo máy: BẬT
+              </>
+            ) : (
+              <>
+                <BellOff size={14} /> Bật thông báo lên máy
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportOverall('xls')}
+            className="flex items-center gap-1.5 bg-[#006D5B] text-white px-3.5 py-2 rounded-xl hover:bg-[#255456] shadow-sm font-bold text-xs transition-colors"
+          >
+            <FileSpreadsheet size={15} /> Excel
           </button>
           <button
             type="button"
             onClick={() => handleExportOverall('csv')}
-            className="ios-glass-btn flex items-center gap-1.5 text-[#007575] px-3.5 py-2.5 rounded-xl font-bold text-xs sm:text-sm"
+            className="ios-glass-btn flex items-center gap-1 text-[#007575] px-3 py-2 rounded-xl font-bold text-xs"
           >
-            <Download size={15} /> CSV
+            <Download size={14} /> CSV
           </button>
         </div>
       </div>
 
-      {/* BỘ LỌC ĐA CHIỀU: TÌM KIẾM + LỚP + MÔN HỌC + THƯ MỤC + ĐỀ THI */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3">
-        <div className="xl:col-span-3 relative">
+      {/* CÂY THƯ MỤC 3 TẦNG: KHỐI 10/11/12 -> LỚP -> THƯ MỤC ĐỀ */}
+      <GradeClassFolderExplorer
+        selectedGrade={selectedGrade}
+        onSelectGrade={setSelectedGrade}
+        gradeCounts={folderExplorerStats.gradeCounts}
+        classesInGrade={classesInSelectedGrade}
+        selectedClassId={selectedClassId}
+        onSelectClass={setSelectedClassId}
+        classCounts={folderExplorerStats.classCounts}
+        unassignedClassCount={folderExplorerStats.unassignedClassCount}
+        foldersInScope={foldersInSelectedClass}
+        selectedFolderId={selectedFolderId}
+        onSelectFolder={setSelectedFolderId}
+        folderCounts={folderExplorerStats.folderCounts}
+        onClassesMutated={() => fetchAll(true)}
+        itemUnitLabel="đề"
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => fetchAll(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#F4FAFA] hover:bg-[#AFEEEE]/50 text-[#007575] text-xs font-bold border border-[#AFEEEE] transition-colors"
+          >
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Làm mới dữ liệu
+          </button>
+        }
+      />
+
+      {/* BỘ LỌC NHANH: TÌM KIẾM + MÔN HỌC + ĐỀ THI */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+        <div className="md:col-span-5 relative">
           <Search size={16} className="absolute left-3.5 top-3 text-[#5F9EA0]" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Tìm đề, môn, lớp, học sinh..."
+            placeholder="Tìm đề kiểm tra, môn học, tên lớp, học sinh..."
             className="w-full pl-9 pr-3 py-2.5 bg-white/90 border border-[#5F9EA0]/40 rounded-xl text-sm focus:border-[#008B8B] outline-none"
           />
         </div>
 
-        <div className="xl:col-span-2 relative">
-          <Users size={15} className="absolute left-3 top-3 text-[#5F9EA0]" />
-          <select
-            value={selectedClassId}
-            onChange={(e) => {
-              setSelectedClassId(e.target.value);
-              setSelectedFolderId('all');
-            }}
-            className="w-full pl-8 pr-3 py-2.5 bg-white/90 border border-[#5F9EA0]/40 rounded-xl text-sm font-medium text-[#255456] focus:border-[#008B8B] outline-none"
-          >
-            <option value="all">Tất cả lớp ({classes.length})</option>
-            {classes.map((cls) => (
-              <option key={cls.id} value={cls.id}>
-                Lớp: {cls.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="xl:col-span-2 relative">
+        <div className="md:col-span-3 relative">
           <BookOpen size={15} className="absolute left-3 top-3 text-[#5F9EA0]" />
           <select
             value={selectedSubjectId}
@@ -1294,25 +1773,7 @@ export default function AdminScoreBoard() {
           </select>
         </div>
 
-        <div className="xl:col-span-2 relative">
-          <Folder size={15} className="absolute left-3 top-3 text-[#5F9EA0]" />
-          <select
-            disabled={selectedClassId === 'all'}
-            value={selectedFolderId}
-            onChange={(e) => setSelectedFolderId(e.target.value)}
-            className="w-full pl-8 pr-3 py-2.5 bg-white/90 border border-[#5F9EA0]/40 rounded-xl text-sm font-medium text-[#255456] focus:border-[#008B8B] outline-none disabled:bg-[#F4FAFA] disabled:text-gray-400"
-          >
-            <option value="all">Mọi thư mục</option>
-            <option value="general">Thư mục Chung</option>
-            {foldersInSelectedClass.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="xl:col-span-3 relative">
+        <div className="md:col-span-4 relative">
           <Filter size={15} className="absolute left-3 top-3 text-[#5F9EA0]" />
           <select
             value={selectedExamId}
@@ -1332,6 +1793,292 @@ export default function AdminScoreBoard() {
       {loading ? (
         <div className="flex justify-center py-20 text-[#008B8B]">
           <Loader2 className="animate-spin" size={40} />
+        </div>
+      ) : viewMode === 'live' ? (
+        /* ================================================================= */
+        /* CHẾ ĐỘ 0: THEO DÕI GIỜ KIỂM TRA TRỰC TIẾP (AI NỘP TRƯỚC / SAU)    */
+        /* ================================================================= */
+        <div className="space-y-5">
+          {/* Thanh trạng thái đồng hồ trực tiếp */}
+          <div className="bg-gradient-to-r from-[#255456] via-[#007575] to-[#008B8B] text-white rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 text-xs font-black text-[#7FFFD4] uppercase tracking-wider">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-400 animate-ping inline-block" />
+                Phòng theo dõi giờ kiểm tra trực tiếp
+              </div>
+              <div className="text-lg sm:text-xl font-black">
+                {activeLiveExam
+                  ? `Môn ${activeLiveExam.subjectName} — ${activeLiveExam.examTitle}`
+                  : 'Chưa có bài kiểm tra nào trong mục đang chọn'}
+              </div>
+              {activeLiveExam && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[#AFEEEE]">
+                  <span>📁 {activeLiveExam.gradeLabel}</span>
+                  {activeLiveExam.assignedClasses.length > 0 && (
+                    <span>
+                      🏫 Lớp: {activeLiveExam.assignedClasses.map((c) => c.className).join(', ')}
+                    </span>
+                  )}
+                  <span>
+                    ⏱️ Khung giờ:{' '}
+                    {activeLiveExam.examStartTime ? formatFullDateTime(activeLiveExam.examStartTime) : 'Mở tự do'}
+                    {activeLiveExam.nearestDeadline
+                      ? ` → ${formatFullDateTime(activeLiveExam.nearestDeadline)}`
+                      : ''}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="bg-white/15 backdrop-blur-md rounded-2xl px-4 py-2 text-right border border-white/25">
+                <div className="text-[10px] uppercase font-bold text-[#AFEEEE]">Giờ hệ thống</div>
+                <div className="font-mono text-xl font-black tracking-wider">
+                  {new Date(nowMs).toLocaleTimeString('vi-VN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </div>
+              </div>
+              {activeLiveExam?.windowInfo?.phase === 'live' &&
+                activeLiveExam.windowInfo.remainingSeconds !== null && (
+                  <div className="bg-red-500/90 rounded-2xl px-4 py-2 text-right border border-red-300/60">
+                    <div className="text-[10px] uppercase font-bold text-red-100">Còn lại</div>
+                    <div className="font-mono text-xl font-black">
+                      {formatDurationVN(activeLiveExam.windowInfo.remainingSeconds)}
+                    </div>
+                  </div>
+                )}
+            </div>
+          </div>
+
+          {/* Chọn bài kiểm tra để theo dõi */}
+          {liveExamCards.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {liveExamCards.slice(0, 9).map((card) => {
+                const isSelected = activeLiveExam && String(activeLiveExam.examId) === String(card.examId);
+                const phase = card.windowInfo.phase;
+                return (
+                  <button
+                    key={card.examId}
+                    type="button"
+                    onClick={() => setLiveExamId(card.examId)}
+                    className={`text-left p-4 rounded-2xl border-2 transition-all space-y-2 ${
+                      isSelected
+                        ? 'bg-[#AFEEEE]/30 border-[#008B8B] shadow-sm'
+                        : 'bg-white border-[#AFEEEE]/70 hover:border-[#48D1CC]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                          phase === 'live'
+                            ? 'bg-red-100 text-red-700'
+                            : phase === 'upcoming'
+                            ? 'bg-amber-100 text-amber-800'
+                            : phase === 'open'
+                            ? 'bg-[#7FFFD4]/40 text-[#006D5B]'
+                            : 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
+                        {phase === 'live' ? '🔴 Đang kiểm tra' : card.windowInfo.label}
+                      </span>
+                      <span className="text-[11px] font-black text-[#007575]">
+                        {card.subjectName} • {card.gradeLabel}
+                      </span>
+                    </div>
+                    <div className="font-black text-sm text-[#255456] line-clamp-1">
+                      {card.examTitle}
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-[#5F9EA0] font-bold">
+                      <span>
+                        Đã nộp: <strong className="text-[#006D5B]">{card.totalAttempts}</strong>
+                        {card.totalAssignedStudents > 0 ? ` / ${card.totalAssignedStudents} HS` : ' lượt'}
+                      </span>
+                      {card.assignedClasses.length > 0 && (
+                        <span className="truncate max-w-[140px]">
+                          Lớp: {card.assignedClasses.map((c) => c.className).join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Bảng Thứ Tự Nộp Bài Theo Thời Gian (#1 Sớm nhất -> Sau cùng) */}
+          {activeLiveExam && (
+            <div className="bg-white rounded-2xl border border-[#AFEEEE] shadow-sm overflow-hidden">
+              <div className="px-5 py-4 bg-[#F4FAFA] border-b border-[#AFEEEE]/80 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-black text-base text-[#255456] flex items-center gap-2">
+                    <Clock size={18} className="text-[#008B8B]" /> Thứ Tự Nộp Bài Theo Thời Gian (
+                    {liveMonitorTimeline.submittedRows.length} đã nộp
+                    {liveMonitorTimeline.pendingStudents.length > 0
+                      ? ` • ${liveMonitorTimeline.pendingStudents.length} chưa nộp`
+                      : ''}
+                    )
+                  </h3>
+                  <p className="text-xs text-[#5F9EA0] mt-0.5">
+                    Tự động cập nhật tức thì khi có học sinh nộp bài — bấm <strong>Xem lịch sử</strong> để xem chi tiết từng câu làm bài.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={liveSortMode}
+                    onChange={(e) => setLiveSortMode(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-[#48D1CC] text-xs font-bold text-[#007575] outline-none"
+                  >
+                    <option value="earliest">⏱️ Nộp sớm nhất trước (#1, #2, #3...)</option>
+                    <option value="latest">🆕 Vừa nộp xong lên đầu</option>
+                    <option value="score">🏆 Điểm cao → Thấp</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenExamSummary(activeLiveExam.examId)}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-bold"
+                  >
+                    Mở tổng kết lớp
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                {liveMonitorTimeline.submittedRows.length === 0 ? (
+                  <div className="p-12 text-center text-gray-400 space-y-1">
+                    <Clock size={36} className="mx-auto text-[#5F9EA0]/50" />
+                    <p className="font-bold text-[#255456]">Chưa có học sinh nào nộp bài cho đề này.</p>
+                    <p className="text-xs">
+                      Khi học sinh nộp bài, hệ thống sẽ hiện ngay tên, thời gian nộp &amp; phát thông báo lên máy tính của bạn!
+                    </p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-sm min-w-[920px]">
+                    <thead className="bg-[#FAFDFD] border-b border-gray-100 text-[11px] uppercase text-[#5F9EA0]">
+                      <tr>
+                        <th className="p-3.5">Thứ tự nộp</th>
+                        <th className="p-3.5">Học sinh</th>
+                        <th className="p-3.5">Lớp / Khối</th>
+                        <th className="p-3.5">Môn thi</th>
+                        <th className="p-3.5">Giờ vào → Giờ nộp</th>
+                        <th className="p-3.5">Thời gian làm</th>
+                        <th className="p-3.5 text-center">Điểm</th>
+                        <th className="p-3.5">Trạng thái</th>
+                        <th className="p-3.5 text-right">Lịch sử bài</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {liveMonitorTimeline.submittedRows.map((row) => {
+                        const medal =
+                          row.rank === 1
+                            ? '🥇 #1'
+                            : row.rank === 2
+                            ? '🥈 #2'
+                            : row.rank === 3
+                            ? '🥉 #3'
+                            : `#${row.rank}`;
+                        return (
+                          <tr key={row.attemptId} className="hover:bg-[#F4FAFA]/70 transition-colors">
+                            <td className="p-3.5 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-black ${
+                                  row.rank <= 3
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                                    : 'bg-[#F4FAFA] text-[#007575] border border-[#AFEEEE]'
+                                }`}
+                              >
+                                {medal}
+                              </span>
+                              <div className="text-[10px] font-bold text-[#5F9EA0] mt-0.5">
+                                {row.rank === 1 ? 'Nộp đầu tiên' : formatTimeDeltaVN(row.deltaMs)}
+                              </div>
+                            </td>
+                            <td className="p-3.5">
+                              <div className="font-bold text-[#255456]">{row.studentName}</div>
+                              <div className="text-xs text-gray-400">{row.contact}</div>
+                            </td>
+                            <td className="p-3.5">
+                              <span className="text-xs font-bold bg-[#AFEEEE]/45 text-[#007575] px-2.5 py-0.5 rounded-full">
+                                {row.className}
+                              </span>
+                              <div className="text-[10px] text-gray-500 mt-0.5">{row.gradeLabel}</div>
+                            </td>
+                            <td className="p-3.5 text-xs font-bold text-[#367588]">{row.subjectName}</td>
+                            <td className="p-3.5">
+                              <div className="text-xs font-black text-[#255456]">
+                                {row.startedAt ? `${formatTimeOnly(row.startedAt)} → ` : ''}
+                                {formatTimeOnly(row.submittedAt)}
+                              </div>
+                              <div className="text-[11px] text-gray-400">
+                                {formatDateOnly(row.submittedAt)}
+                              </div>
+                            </td>
+                            <td className="p-3.5 text-xs font-bold text-[#007575]">
+                              {formatDurationVN(row.durationSeconds)}
+                              {row.violations > 0 && (
+                                <div className="text-[10px] text-amber-700 font-bold">
+                                  ⚠️ Rời tab {row.violations} lần
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-3.5 text-center font-black text-base text-[#008B8B]">
+                              {row.score.toFixed(2)}
+                            </td>
+                            <td className="p-3.5">
+                              {row.isLate ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-50 text-red-600 border border-red-200">
+                                  <AlertTriangle size={12} /> Nộp trễ
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#7FFFD4]/35 text-[#006D5B]">
+                                  <CheckCircle2 size={12} /> Đúng giờ
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-3.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => openAttemptHistory(row.attempt, row.className)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-bold transition-colors whitespace-nowrap"
+                              >
+                                <History size={13} /> Xem lịch sử
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              {/* Danh sách học sinh đang làm / chưa nộp */}
+              {liveMonitorTimeline.pendingStudents.length > 0 && (
+                <div className="px-5 py-4 bg-amber-50/50 border-t border-amber-200/70 space-y-2">
+                  <div className="text-xs font-black text-amber-900 flex items-center gap-1.5">
+                    <UserX size={14} className="text-amber-600" /> Học sinh chưa nộp bài (
+                    {liveMonitorTimeline.pendingStudents.length} em):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {liveMonitorTimeline.pendingStudents.map((st) => (
+                      <span
+                        key={st.studentId}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white border border-amber-200 text-xs font-bold text-amber-900"
+                      >
+                        <span>{st.studentName}</span>
+                        <span className="text-[10px] text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                          {st.className}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : viewMode === 'by_exam' ? (
         /* CHẾ ĐỘ 1: THẺ TỪNG ĐỀ ĐÃ GIAO / KỲ KIỂM TRA — BẤM VÀO XEM TỔNG KẾT CHI TIẾT */
@@ -1573,12 +2320,27 @@ export default function AdminScoreBoard() {
                         )}
                       </td>
                       <td className="p-4 text-right">
-                        <Link
-                          to={`/result?attemptId=${item.id}`}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#AFEEEE]/45 hover:bg-[#008B8B] text-[#007575] hover:text-white text-xs font-bold transition-colors"
-                        >
-                          <Eye size={13} /> Xem lỗi sai
-                        </Link>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openAttemptHistory(
+                                item,
+                                sClasses.length > 0 ? sClasses.map((c) => c.name).join(', ') : 'Tự do'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white text-xs font-bold transition-colors whitespace-nowrap"
+                          >
+                            <History size={13} /> Lịch sử bài
+                          </button>
+                          <Link
+                            to={`/result?attemptId=${item.id}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#AFEEEE]/45 hover:bg-[#008B8B] text-[#007575] hover:text-white text-xs font-bold transition-colors"
+                            title="Mở trang kết quả"
+                          >
+                            <Eye size={13} />
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1587,6 +2349,16 @@ export default function AdminScoreBoard() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {historyModalData && (
+        <AttemptHistoryModal
+          attempt={historyModalData.attempt}
+          allAttemptsOfStudent={historyModalData.allAttemptsOfStudent}
+          submissionRank={historyModalData.submissionRank}
+          totalSubmissionsInExam={historyModalData.totalSubmissionsInExam}
+          onClose={() => setHistoryModalData(null)}
+        />
       )}
     </div>
   );

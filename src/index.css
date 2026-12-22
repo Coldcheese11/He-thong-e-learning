@@ -161,3 +161,25 @@
   border-color: rgba(127, 255, 212, 0.75);
   transform: translateY(-1px);
 }
+
+/* =========================================================================
+   KHÓA 1 DÒNG CODE = ĐÚNG 1 DÒNG HIỂN THỊ 22PX (CHỐNG LỆCH DÒNG KHI NHẢY CODE)
+   Ghi đè white-space: pre-wrap mặc định bên trong react-simple-code-editor
+   ========================================================================= */
+.tex-no-wrap-editor {
+  width: max-content !important;
+  min-width: 100% !important;
+  overflow: visible !important;
+}
+
+.tex-no-wrap-editor pre,
+.tex-no-wrap-editor textarea {
+  white-space: pre !important;
+  overflow-wrap: normal !important;
+  word-wrap: normal !important;
+  word-break: normal !important;
+  line-height: 22px !important;
+  font-size: 13px !important;
+  font-family: Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace !important;
+  tab-size: 2 !important;
+}
