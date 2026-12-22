@@ -18,6 +18,9 @@ import {
   Users,
   RefreshCw,
   ShieldCheck,
+  User,
+  GraduationCap,
+  Timer,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import SafeLatex from './SafeLatex';
@@ -32,6 +35,24 @@ import {
   evaluateAnswerVisibility,
 } from '../utils/answerPolicy';
 import { reconstructShuffledQuestions } from '../utils/examShuffle';
+import { formatDurationVN } from '../utils/liveExamMonitor';
+
+function getGuestFallbackInfo() {
+  try {
+    return JSON.parse(sessionStorage.getItem('current_guest') || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function getScoreBadgeInfo(scoreNum) {
+  const s = Number(scoreNum || 0);
+  if (s >= 9) return { label: 'Xuất sắc', cls: 'bg-[#7FFFD4]/30 text-[#006D5B] border-[#20B2AA]' };
+  if (s >= 8) return { label: 'Giỏi', cls: 'bg-[#AFEEEE]/50 text-[#007575] border-[#48D1CC]' };
+  if (s >= 6.5) return { label: 'Khá', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+  if (s >= 5) return { label: 'Đạt yêu cầu', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+  return { label: 'Cần cố gắng thêm', cls: 'bg-red-50 text-red-700 border-red-200' };
+}
 
 export default function Result() {
   const location = useLocation();
@@ -55,10 +76,18 @@ export default function Result() {
 
   const [resultBundle, setResultBundle] = useState(() => {
     if (stateData?.questions && Array.isArray(stateData.questions) && stateData.questions.length > 0) {
+      const guestFallback = getGuestFallbackInfo();
       return {
         exam: stateData.exam || (stateData.examId ? { id: stateData.examId } : null),
         examVariantCode: stateData.examVariantCode || '',
         attemptStudentId: stateData.studentId || localStorage.getItem('user_id') || null,
+        studentName:
+          stateData.studentName ||
+          localStorage.getItem('user_name') ||
+          guestFallback?.name ||
+          'Thí sinh tự do',
+        className: stateData.className || guestFallback?.class || '',
+        durationSeconds: stateData.durationSeconds ?? null,
         questions: stateData.questions,
         studentAnswers: stateData.studentAnswers || {},
         examTitle: stateData.examTitle || 'Kết quả bài thi',
@@ -136,14 +165,32 @@ export default function Result() {
         // Tái tạo chính xác thứ tự câu hỏi & hoán vị đáp án (ABCD + Đúng/Sai) như lúc học sinh làm bài
         normalized = reconstructShuffledQuestions(normalized, savedIds, savedOptionOrders);
 
+        // Lấy họ tên đầy đủ của thí sinh (từ answers_json -> bảng users -> localStorage / guest)
+        let resolvedName = rawJson?.studentName || '';
+        if (!resolvedName && attempt.student_id && !String(attempt.student_id).startsWith('guest_')) {
+          const { data: userRow } = await supabase
+            .from('users')
+            .select('full_name')
+            .eq('id', attempt.student_id)
+            .maybeSingle();
+          if (userRow?.full_name) resolvedName = userRow.full_name;
+        }
+        if (!resolvedName) {
+          const guestFallback = getGuestFallbackInfo();
+          resolvedName = localStorage.getItem('user_name') || guestFallback?.name || 'Thí sinh tự do';
+        }
+
         setResultBundle({
           exam,
           examVariantCode: rawJson?.examVariantCode || '',
           attemptStudentId: attempt.student_id || localStorage.getItem('user_id') || null,
+          studentName: resolvedName,
+          className: rawJson?.className || '',
+          durationSeconds: rawJson?.durationSeconds ?? null,
           questions: normalized,
           studentAnswers: savedAnswers,
           examTitle: exam.title || 'Kết quả bài thi',
-          subjectName: exam.subjects?.name || '',
+          subjectName: exam.subjects?.name || rawJson?.subjectName || '',
           submittedAt: attempt.end_time || attempt.created_at || '',
           pdfUrl: exam.pdf_url && !exam.pdf_url.toLowerCase().endsWith('.tex') ? exam.pdf_url : '',
           savedScore: attempt.total_score,
@@ -258,122 +305,174 @@ export default function Result() {
       : graded.score;
 
   const wrongAndBlankCount = graded.wrongCount + graded.unansweredCount;
+  const studentDisplayName = resultBundle.studentName || localStorage.getItem('user_name') || 'Thí sinh tự do';
+  const scoreBadge = getScoreBadgeInfo(displayScore);
 
   return (
-    <div className="min-h-screen bg-[#F4FAFA] pb-16">
-      {/* THANH ĐIỀU HƯỚNG */}
-      <div className="bg-white shadow-sm border-b border-[#AFEEEE]/70 px-4 md:px-6 py-3.5 flex flex-wrap justify-between items-center gap-3 sticky top-0 z-20">
-        <button
-          onClick={() => navigate('/exams')}
-          className="inline-flex items-center gap-2 text-[#007575] hover:text-[#008B8B] bg-[#F4FAFA] hover:bg-[#AFEEEE]/40 border border-[#AFEEEE] px-3.5 py-2 rounded-xl font-bold text-sm transition-colors"
-        >
-          <ArrowLeft size={18} /> Luyện Đề & Lịch Sử
-        </button>
+    <div className="min-h-[100dvh] bg-[#F4FAFA] pb-16 safe-area-bottom">
+      {/* THANH ĐIỀU HƯỚNG CHUẨN MOBILE iOS / ANDROID & DESKTOP */}
+      <div className="bg-white/95 backdrop-blur-md shadow-sm border-b border-[#AFEEEE]/70 px-3 sm:px-6 py-2.5 sm:py-3.5 sticky top-0 z-20 safe-area-top">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/exams')}
+            className="inline-flex items-center gap-1.5 text-[#007575] hover:text-[#008B8B] bg-[#F4FAFA] hover:bg-[#AFEEEE]/40 border border-[#AFEEEE] px-3 py-2 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap shrink-0 transition-colors"
+          >
+            <ArrowLeft size={16} />
+            <span className="hidden sm:inline">Luyện Đề & Lịch Sử</span>
+            <span className="sm:hidden">Luyện đề</span>
+          </button>
 
-        <div className="text-center flex-1 min-w-[200px] px-2">
-          <h2 className="text-base md:text-lg font-black text-[#255456] truncate">
-            {resultBundle.examTitle}
-          </h2>
-          <div className="flex items-center justify-center gap-3 text-xs text-[#5F9EA0] mt-0.5 flex-wrap">
+          <div className="text-center flex-1 min-w-0 px-1">
+            <h2 className="text-sm sm:text-base md:text-lg font-black text-[#255456] truncate">
+              {resultBundle.examTitle}
+            </h2>
             {resultBundle.subjectName && (
-              <span className="inline-flex items-center gap-1 font-bold text-[#008B8B]">
-                <BookOpen size={12} /> {resultBundle.subjectName}
-              </span>
-            )}
-            {resultBundle.examVariantCode && (
-              <span className="font-mono font-bold bg-[#AFEEEE]/50 text-[#007575] px-2 py-0.5 rounded-full">
-                Mã đề: MĐ-{resultBundle.examVariantCode}
-              </span>
-            )}
-            {resultBundle.submittedAt && (
-              <span className="inline-flex items-center gap-1">
-                <Clock size={12} /> Nộp lúc {formatVietnamDateTime(resultBundle.submittedAt)}
-              </span>
+              <p className="text-[11px] font-bold text-[#008B8B] truncate">
+                Môn {resultBundle.subjectName}
+              </p>
             )}
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          {resultBundle.pdfUrl && (
-            <a
-              href={resultBundle.pdfUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 bg-[#008B8B] hover:bg-[#006D5B] text-white px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors"
+          <div className="flex items-center gap-1.5 shrink-0">
+            {resultBundle.pdfUrl && (
+              <a
+                href={resultBundle.pdfUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 bg-[#008B8B] hover:bg-[#006D5B] text-white px-2.5 sm:px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm whitespace-nowrap transition-colors"
+              >
+                <FileText size={14} />
+                <span className="hidden sm:inline">Xem Đề PDF</span>
+                <span className="sm:hidden">PDF</span>
+                <ExternalLink size={11} />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="text-xs font-bold text-[#367588] hover:text-[#008B8B] px-2.5 py-2 rounded-xl border border-[#AFEEEE]/70 bg-[#F4FAFA] sm:bg-transparent sm:border-transparent sm:hover:border-[#AFEEEE] whitespace-nowrap transition-colors"
             >
-              <FileText size={14} /> Xem Đề PDF <ExternalLink size={12} />
-            </a>
-          )}
-          <button
-            onClick={() => navigate('/')}
-            className="text-xs font-bold text-[#367588] hover:text-[#008B8B] px-3 py-2 rounded-xl border border-transparent hover:border-[#AFEEEE] transition-colors"
-          >
-            Trang chủ
-          </button>
+              Trang chủ
+            </button>
+          </div>
         </div>
       </div>
 
-      <div className="max-w-4xl mx-auto mt-8 px-4 space-y-8">
-        {/* TỔNG KẾT ĐIỂM SỐ */}
-        <div className="bg-white rounded-3xl shadow-sm border border-[#AFEEEE]/80 p-6 md:p-8 text-center relative overflow-hidden">
-          <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-[#008B8B] via-[#20B2AA] to-[#40E0D0]" />
-          <div className="w-16 h-16 bg-[#AFEEEE]/45 text-[#008B8B] rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-inner">
-            <Award size={36} />
-          </div>
-          <h1 className="text-2xl md:text-3xl font-black text-[#255456] mb-1.5">
-            Báo Cáo Kết Quả & Phân Tích Lỗi Sai
-          </h1>
-          <p className="text-gray-500 text-sm mb-6">
-            Kiểm tra lại từng câu đúng, câu sai, câu bỏ trống và lời giải chi tiết để rút kinh nghiệm ngay.
+      <div className="max-w-4xl mx-auto mt-5 sm:mt-8 px-3.5 sm:px-4 space-y-6 sm:space-y-8">
+        {/* PHIẾU KẾT QUẢ BÀI LÀM: HỌ TÊN THÍ SINH Ở TRÊN -> ĐIỂM SỐ NỔI BẬT Ở DƯỚI */}
+        <div className="bg-white rounded-3xl shadow-md border border-[#AFEEEE]/90 overflow-hidden">
+          <div className="h-2 w-full bg-gradient-to-r from-[#008B8B] via-[#20B2AA] to-[#40E0D0]" />
+
+          <div className="p-5 sm:p-8 space-y-5">
+            {/* 1. PHẦN HỌ TÊN & THÔNG TIN THÍ SINH */}
+            <div className="flex flex-col items-center text-center space-y-2.5 pb-5 border-b border-[#AFEEEE]/70">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-[#008B8B] to-[#20B2AA] text-white flex items-center justify-center font-black text-2xl sm:text-3xl shadow-md">
+                {studentDisplayName.charAt(0).toUpperCase()}
+              </div>
+
+              <div className="space-y-1 max-w-full">
+                <p className="text-[11px] font-black uppercase tracking-wider text-[#5F9EA0] inline-flex items-center gap-1">
+                  <User size={12} /> Họ và tên thí sinh
+                </p>
+                <h1 className="text-xl sm:text-3xl font-black text-[#255456] break-words leading-tight">
+                  {studentDisplayName}
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs font-bold">
+                {resultBundle.className && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E8F8F8] text-[#007575] border border-[#48D1CC]/60 whitespace-nowrap">
+                    <GraduationCap size={13} /> Lớp {resultBundle.className}
+                  </span>
+                )}
+                {resultBundle.subjectName && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F4FAFA] text-[#255456] border border-[#AFEEEE] whitespace-nowrap">
+                    <BookOpen size={13} className="text-[#008B8B]" /> {resultBundle.subjectName}
+                  </span>
+                )}
+                {resultBundle.examVariantCode && (
+                  <span className="font-mono px-2.5 py-1 rounded-full bg-[#AFEEEE]/50 text-[#007575] whitespace-nowrap">
+                    MĐ-{resultBundle.examVariantCode}
+                  </span>
+                )}
+                {resultBundle.durationSeconds !== null && resultBundle.durationSeconds !== undefined && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F4FAFA] text-[#367588] border border-[#AFEEEE] whitespace-nowrap">
+                    <Timer size={13} /> {formatDurationVN(resultBundle.durationSeconds)}
+                  </span>
+                )}
+                {resultBundle.submittedAt && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F4FAFA] text-[#5F9EA0] border border-[#AFEEEE]/70 whitespace-nowrap">
+                    <Clock size={13} /> {formatVietnamDateTime(resultBundle.submittedAt)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 2. PHẦN ĐIỂM SỐ HIỂN THỊ NỔI BẬT NGAY BÊN DƯỚI HỌ TÊN */}
+            <div className="bg-gradient-to-br from-[#255456] via-[#007575] to-[#008B8B] text-white rounded-2xl sm:rounded-3xl p-5 sm:p-7 text-center shadow-lg space-y-2 relative overflow-hidden">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-widest text-[#AFEEEE]">
+                <Award size={14} className="text-[#7FFFD4]" /> Điểm số bài làm
+              </div>
+              <div className="flex items-baseline justify-center gap-1.5">
+                <span className="text-5xl sm:text-6xl font-black tracking-tight tabular-nums">
+                  {displayScore}
+                </span>
+                <span className="text-lg sm:text-xl font-black text-[#7FFFD4]">/ 10</span>
+              </div>
+              <div className="pt-1">
+                <span
+                  className={`inline-block px-3.5 py-1 rounded-full text-xs font-black border bg-white/95 ${scoreBadge.cls}`}
+                >
+                  Xếp loại: {scoreBadge.label}
+                </span>
+              </div>
+            </div>
+
+            {/* 3. THỐNG KÊ ĐÚNG / SAI / BỎ TRỐNG (3 CỘT CÂN ĐỐI, KHÔNG GÃY DÒNG TRÊN iPHONE) */}
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-4 text-center">
+              <div className="bg-[#7FFFD4]/25 p-3 sm:p-4 rounded-2xl border border-[#20B2AA]/40">
+                <span className="block text-[11px] sm:text-xs text-[#006D5B] font-black uppercase whitespace-nowrap">
+                  Câu đúng
+                </span>
+                <span className="block text-2xl sm:text-3xl font-black text-[#006D5B] mt-1 tabular-nums">
+                  {graded.correctCount}
+                  <span className="text-xs sm:text-base text-[#20B2AA]">/{graded.total}</span>
+                </span>
+              </div>
+
+              <div className="bg-red-50 p-3 sm:p-4 rounded-2xl border border-red-200">
+                <span className="block text-[11px] sm:text-xs text-red-700 font-black uppercase whitespace-nowrap">
+                  Câu sai
+                </span>
+                <span className="block text-2xl sm:text-3xl font-black text-red-600 mt-1 tabular-nums">
+                  {graded.wrongCount}
+                </span>
+              </div>
+
+              <div className="bg-amber-50 p-3 sm:p-4 rounded-2xl border border-amber-200">
+                <span className="block text-[11px] sm:text-xs text-amber-800 font-black uppercase whitespace-nowrap">
+                  Chưa làm
+                </span>
+                <span className="block text-2xl sm:text-3xl font-black text-amber-600 mt-1 tabular-nums">
+                  {graded.unansweredCount}
+                </span>
+              </div>
+            </div>
+
             {!localStorage.getItem('user_id') && (
-              <span className="block mt-1.5 text-amber-700 font-semibold">
+              <p className="text-center text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 font-semibold leading-relaxed">
                 💡 Bạn đang thi ở chế độ Khách. Hãy{' '}
                 <button
                   type="button"
                   onClick={() => navigate('/auth')}
-                  className="underline text-[#008B8B] font-bold"
+                  className="underline text-[#008B8B] font-black"
                 >
                   đăng nhập / đăng ký tài khoản Học Sinh
                 </button>{' '}
                 để lưu lịch sử điểm số theo từng môn lâu dài!
-              </span>
+              </p>
             )}
-          </p>
-
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-            <div className="bg-gradient-to-br from-[#008B8B] to-[#006D5B] text-white p-4 rounded-2xl shadow-md">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-[#AFEEEE] mb-1">
-                Tổng điểm
-              </span>
-              <span className="text-3xl md:text-4xl font-black">{displayScore}</span>
-              <span className="text-xs text-[#7FFFD4] font-bold"> / 10</span>
-            </div>
-
-            <div className="bg-[#7FFFD4]/25 p-4 rounded-2xl border border-[#20B2AA]/40">
-              <span className="block text-[11px] text-[#006D5B] font-bold uppercase tracking-wider mb-1">
-                Làm đúng trọn vẹn
-              </span>
-              <span className="text-3xl md:text-4xl font-black text-[#006D5B]">
-                {graded.correctCount}
-                <span className="text-base text-[#20B2AA]">/{graded.total}</span>
-              </span>
-            </div>
-
-            <div className="bg-red-50 p-4 rounded-2xl border border-red-200">
-              <span className="block text-[11px] text-red-700 font-bold uppercase tracking-wider mb-1">
-                Làm sai / Thiếu ý
-              </span>
-              <span className="text-3xl md:text-4xl font-black text-red-600">{graded.wrongCount}</span>
-            </div>
-
-            <div className="bg-amber-50 p-4 rounded-2xl border border-amber-200">
-              <span className="block text-[11px] text-amber-800 font-bold uppercase tracking-wider mb-1">
-                Chưa làm
-              </span>
-              <span className="text-3xl md:text-4xl font-black text-amber-600">
-                {graded.unansweredCount}
-              </span>
-            </div>
           </div>
         </div>
 
@@ -496,15 +595,16 @@ export default function Result() {
               </div>
             ) : null}
 
-            {/* THANH LỌC CÂU HỎI (XEM CHỈ LỖI SAI / TẤT CẢ / CÂU ĐÚNG) */}
-        <div className="bg-white rounded-2xl border border-[#AFEEEE]/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-center gap-2 font-black text-[#255456] text-base">
-            <Filter size={18} className="text-[#008B8B]" /> Lọc chi tiết bài làm
+            {/* THANH LỌC CÂU HỎI (CHUẨN 3 Ô GỌN GÀNG TRÊN iPHONE / ANDROID) */}
+        <div className="bg-white rounded-2xl border border-[#AFEEEE]/80 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-center gap-2 font-black text-[#255456] text-sm sm:text-base">
+            <Filter size={17} className="text-[#008B8B]" /> Lọc chi tiết bài làm
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-3 sm:flex gap-2">
             <button
+              type="button"
               onClick={() => setFilterMode('all')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
+              className={`px-2.5 sm:px-4 py-2 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
                 filterMode === 'all'
                   ? 'bg-[#008B8B] text-white border-[#008B8B] shadow-sm'
                   : 'bg-[#F4FAFA] text-[#255456] border-[#AFEEEE] hover:bg-[#AFEEEE]/40'
@@ -513,24 +613,26 @@ export default function Result() {
               Tất cả ({graded.total})
             </button>
             <button
+              type="button"
               onClick={() => setFilterMode('wrong')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
+              className={`px-2.5 sm:px-4 py-2 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
                 filterMode === 'wrong'
                   ? 'bg-red-600 text-white border-red-600 shadow-sm'
                   : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
               }`}
             >
-              Chỉ xem lỗi sai & chưa làm ({wrongAndBlankCount})
+              Lỗi sai ({wrongAndBlankCount})
             </button>
             <button
+              type="button"
               onClick={() => setFilterMode('correct')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all ${
+              className={`px-2.5 sm:px-4 py-2 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
                 filterMode === 'correct'
                   ? 'bg-[#006D5B] text-white border-[#006D5B] shadow-sm'
                   : 'bg-[#7FFFD4]/25 text-[#006D5B] border-[#20B2AA]/40 hover:bg-[#7FFFD4]/45'
               }`}
             >
-              Câu đúng ({graded.correctCount})
+              Đúng ({graded.correctCount})
             </button>
           </div>
         </div>
@@ -588,31 +690,33 @@ export default function Result() {
                   key={q?.question_id || index}
                   className="bg-white rounded-3xl shadow-sm border border-[#AFEEEE]/80 overflow-hidden transition-all hover:shadow-md"
                 >
-                  {/* HEADER CÂU HỎI */}
-                  <div className={`px-5 md:px-6 py-4 border-b flex items-start justify-between gap-4 ${headerStyle}`}>
-                    <div className="flex items-start gap-3 flex-1 min-w-0">
-                      <div className="mt-0.5 shrink-0">
+                  {/* HEADER CÂU HỎI (TÁCH HÀNG TIÊU ĐỀ & BADGE ĐỂ KHÔNG ÉP CHỮ TRÊN iPHONE) */}
+                  <div className={`px-4 sm:px-6 py-3.5 sm:py-4 border-b space-y-2.5 ${headerStyle}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
                         {detail.isCorrect ? (
-                          <CheckCircle className="text-[#006D5B]" size={24} />
+                          <CheckCircle className="text-[#006D5B] shrink-0" size={20} />
                         ) : !detail.isAnswered ? (
-                          <MinusCircle className="text-slate-400" size={24} />
+                          <MinusCircle className="text-slate-400 shrink-0" size={20} />
                         ) : (
-                          <XCircle className="text-red-500" size={24} />
+                          <XCircle className="text-red-500 shrink-0" size={20} />
                         )}
+                        <span className="font-black text-[#008B8B] text-sm sm:text-base">
+                          Câu {index + 1}
+                        </span>
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <QuestionContentWithImage
-                          content={bank.content || 'Nội dung câu hỏi nằm trong đề PDF gốc.'}
-                          imageUrl={bank.image_url}
-                          imageAlt={`Hình minh họa câu ${index + 1}`}
-                          prefix={<span className="font-black text-[#008B8B] mr-2">Câu {index + 1}:</span>}
-                          contentClassName="text-[#255456] text-base md:text-lg leading-relaxed"
-                          imageWrapperClassName="my-3 flex justify-center sm:justify-start"
-                          imgClassName="max-h-72 rounded-xl border border-[#AFEEEE] bg-white p-1.5 object-contain shadow-xs"
-                        />
-                      </div>
+                      <div className="shrink-0">{statusBadge}</div>
                     </div>
-                    <div className="shrink-0">{statusBadge}</div>
+                    <div className="min-w-0">
+                      <QuestionContentWithImage
+                        content={bank.content || 'Nội dung câu hỏi nằm trong đề PDF gốc.'}
+                        imageUrl={bank.image_url}
+                        imageAlt={`Hình minh họa câu ${index + 1}`}
+                        contentClassName="text-[#255456] text-sm sm:text-base md:text-lg leading-relaxed"
+                        imageWrapperClassName="my-3 flex justify-center sm:justify-start"
+                        imgClassName="max-h-72 max-w-full rounded-xl border border-[#AFEEEE] bg-white p-1.5 object-contain shadow-xs"
+                      />
+                    </div>
                   </div>
 
                   {/* PHẦN ĐÁP ÁN THEO TỪNG DẠNG CÂU */}

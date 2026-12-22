@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import { User, Key, Save, ShieldCheck, Phone, Mail, ArrowLeft, LogIn, LogOut } from 'lucide-react';
+import { clearAuthSession, hashPassword } from '../utils/authSecurity';
 
 export default function Profile() {
   const navigate = useNavigate();
@@ -47,11 +48,7 @@ export default function Profile() {
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('user_id');
-    localStorage.removeItem('user_name');
-    localStorage.removeItem('user_email');
-    localStorage.removeItem('user_role');
-    window.dispatchEvent(new Event('onl-auth-updated'));
+    clearAuthSession();
     navigate('/auth');
   };
 
@@ -75,7 +72,12 @@ export default function Profile() {
         phone_number: phoneNumber.trim() || null,
       };
       if (password.trim() !== '') {
-        updateData.password_hash = password;
+        if (password.trim().length < 6) {
+          setMessage('❌ Mật khẩu mới cần ít nhất 6 ký tự.');
+          setLoading(false);
+          return;
+        }
+        updateData.password_hash = await hashPassword(password.trim());
       }
 
       const { error } = await supabase.from('users').update(updateData).eq('id', user.id);

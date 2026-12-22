@@ -226,3 +226,12 @@ CREATE INDEX IF NOT EXISTS idx_notifications_recipient_created
 
 CREATE INDEX IF NOT EXISTS idx_community_comments_post_created
   ON public.community_comments (post_id, created_at ASC);
+
+
+-- ============================================================================
+-- 19. CẤP QUYỀN QUẢN TRỊ VIÊN TỐI CAO (SUPER_ADMIN) AN TOÀN
+-- Đổi 'email_cua_ban@gmail.com' thành ĐÚNG email bạn đã đăng ký trên web, rồi bấm Run:
+-- ============================================================================
+-- UPDATE public.users
+-- SET role = 'super_admin'
+-- WHERE lower(email) = lower('email_cua_ban@gmail.com');

@@ -63,26 +63,64 @@
 }
 
 /* =========================================================================
+   CHUẨN HIỂN THỊ MƯỢT CHO iOS (iPhone Safari) & ANDROID MOBILE
+   ========================================================================= */
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Chống iPhone Safari tự động zoom phóng to màn hình khi chạm vào ô input < 16px */
+@media (max-width: 768px) {
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="tel"],
+  input[type="number"],
+  input[type="search"],
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+.safe-area-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.safe-area-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* =========================================================================
    FIX LỖI HIỂN THỊ KHOẢNG TRẮNG TOÁN HỌC TRÊN SAFARI (IOS) - BẢN TỐI ƯU
    ========================================================================= */
 
 .latex-container-safari {
   display: inline;
-  line-height: 1.6;
+  line-height: 1.65;
   word-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
-/* Cho phép Katex tự quyết định inline hay block, ta chỉ chặn margin thừa */
+/* Cho phép Katex tự quyết định inline hay block, ta chỉ chặn margin thừa & tránh tràn màn hình iPhone */
 .latex-container-safari .katex-display {
-  margin: 0.5em 0 !important; /* Tạo khoảng cách vừa đủ nếu là công thức lớn */
-  overflow-x: auto; /* Cuộn ngang nếu phương trình quá dài */
+  margin: 0.55em 0 !important;
+  max-width: 100%;
+  overflow-x: auto;
   overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
 }
 
 /* Đảm bảo công thức nội tuyến (inline) nằm gọn gàng cạnh chữ */
 .latex-container-safari .katex {
-  font-size: 1.1em !important; 
-  padding: 0 2px !important; /* Tạo một khoảng thở siêu nhỏ giữa chữ và công thức */
+  font-size: 1.06em !important;
+  padding: 0 2px !important;
+  max-width: 100%;
 }
 
 /* Ẩn mã nguồn của máy đọc màn hình (Sửa lỗi chữ đè nhau) */

@@ -106,17 +106,24 @@ export default function SiteFooter({ compact = false }) {
             </ul>
           </div>
 
-          {/* Cột 3: Tài khoản & Tiện ích */}
+          {/* Cột 3: Tài khoản & Tiện ích (Phân quyền theo đúng vai trò) */}
           <div>
             <h4 className="text-sm font-black uppercase tracking-wider text-[#7FFFD4] mb-4">
               Tài khoản & Tiện ích
             </h4>
             <ul className="space-y-2.5 text-sm text-[#AFEEEE]">
               <li><Link to="/profile" className="hover:text-white transition-colors">Thông tin tài khoản</Link></li>
-              <li><Link to="/admin" className="hover:text-white transition-colors">Cổng Giáo viên</Link></li>
-              <li><Link to="/admin/smart-upload" className="hover:text-white transition-colors">Tải & Soạn đề thông minh</Link></li>
-              <li><Link to="/admin/library" className="hover:text-white transition-colors">Ngân hàng câu hỏi</Link></li>
-              <li><Link to="/super-admin" className="hover:text-white transition-colors">Cổng Quản trị SuperAdmin</Link></li>
+              {(localStorage.getItem('user_role') === 'teacher' ||
+                localStorage.getItem('user_role') === 'super_admin') && (
+                <>
+                  <li><Link to="/admin" className="hover:text-white transition-colors">Cổng Giáo viên</Link></li>
+                  <li><Link to="/admin/smart-upload" className="hover:text-white transition-colors">Tải & Soạn đề thông minh</Link></li>
+                  <li><Link to="/admin/library" className="hover:text-white transition-colors">Ngân hàng câu hỏi</Link></li>
+                </>
+              )}
+              {localStorage.getItem('user_role') === 'super_admin' && (
+                <li><Link to="/super-admin" className="hover:text-white transition-colors font-bold text-[#7FFFD4]">Bảng điều khiển Quản trị</Link></li>
+              )}
             </ul>
           </div>
 

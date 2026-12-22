@@ -4,11 +4,9 @@ import {
   Play,
   Clock,
   BookOpen,
-  User,
   FileText,
   Globe,
   UploadCloud,
-  X,
   Search,
   Sparkles,
   CalendarClock,
@@ -21,98 +19,9 @@ import {
 import { supabase } from '../supabaseClient';
 import { getExamWindowStatus, formatVietnamDateTime } from '../utils/examGrading';
 
-function GuestInfoModal({ roomCode, onClose, navigate }) {
-  const [guestInfo, setGuestInfo] = useState({ name: '', classStr: '', email: '' });
-
-  const handleStartExam = () => {
-    if (!guestInfo.name || !guestInfo.classStr) {
-      alert('⚠️ Vui lòng điền Họ Tên và Lớp để ghi nhận kết quả thi!');
-      return;
-    }
-
-    sessionStorage.setItem(
-      'current_guest',
-      JSON.stringify({
-        id: `guest_${Date.now()}`,
-        name: guestInfo.name,
-        class: guestInfo.classStr,
-        email: guestInfo.email || 'Không cung cấp',
-        isGuest: true,
-      })
-    );
-    navigate(`/quiz/${roomCode}`);
-  };
-
-  return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4">
-      <div className="bg-white rounded-3xl p-8 w-full max-w-md relative shadow-2xl border border-[#AFEEEE]">
-        <button
-          onClick={onClose}
-          className="absolute top-5 right-5 text-gray-400 hover:text-red-500 bg-gray-50 hover:bg-red-50 p-2 rounded-full transition-all"
-        >
-          <X size={18} />
-        </button>
-
-        <div className="w-16 h-16 bg-[#AFEEEE]/50 text-[#008B8B] rounded-full flex items-center justify-center mx-auto mb-4">
-          <User size={32} />
-        </div>
-        <h2 className="text-2xl font-black text-center text-[#255456] mb-2">Thông tin thí sinh</h2>
-        <p className="text-sm text-center text-gray-500 mb-5 border-b pb-5">
-          Điền thông tin để vào làm bài cho mã đề{' '}
-          <strong className="text-[#008B8B] uppercase">{roomCode}</strong>. Hoặc{' '}
-          <Link to="/auth" className="text-[#008B8B] font-bold underline">
-            đăng nhập tài khoản
-          </Link>{' '}
-          để lưu lịch sử lâu dài.
-        </p>
-
-        <div className="space-y-4">
-          <div>
-            <label className="block text-sm font-bold text-[#255456] mb-1">Họ và tên *</label>
-            <input
-              type="text"
-              required
-              onChange={(e) => setGuestInfo({ ...guestInfo, name: e.target.value })}
-              className="w-full px-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none"
-              placeholder="VD: Nguyễn Văn A"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-bold text-[#255456] mb-1">Lớp học *</label>
-            <input
-              type="text"
-              required
-              onChange={(e) => setGuestInfo({ ...guestInfo, classStr: e.target.value })}
-              className="w-full px-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none uppercase"
-              placeholder="VD: 12A1"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-bold text-[#255456] mb-1">Email (Tùy chọn)</label>
-            <input
-              type="email"
-              onChange={(e) => setGuestInfo({ ...guestInfo, email: e.target.value })}
-              className="w-full px-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none"
-              placeholder="Dùng để nhận kết quả thi"
-            />
-          </div>
-
-          <button
-            onClick={handleStartExam}
-            className="w-full bg-[#008B8B] text-white font-bold text-lg py-4 rounded-xl hover:bg-[#006D5B] shadow-lg transition-all mt-2"
-          >
-            BẮT ĐẦU THI NGAY
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function PracticeExams() {
   const navigate = useNavigate();
   const [examCode, setExamCode] = useState('');
-  const [showGuestModal, setShowGuestModal] = useState(false);
 
   const [subjects, setSubjects] = useState([]);
   const [publicExams, setPublicExams] = useState([]);
@@ -160,11 +69,7 @@ export default function PracticeExams() {
   const handleJoinExam = (e) => {
     e.preventDefault();
     if (!examCode.trim()) return alert('Vui lòng nhập mã đề thi!');
-    if (!currentUserId) {
-      setShowGuestModal(true);
-    } else {
-      navigate(`/quiz/${examCode.trim()}`);
-    }
+    navigate(`/quiz/${examCode.trim()}`);
   };
 
   // Bản đồ các đề đã làm của học sinh hiện tại -> bấm vào sẽ mở ngay bài chữa lỗi sai
@@ -234,11 +139,11 @@ export default function PracticeExams() {
         />
         <div className="absolute inset-0 bg-gradient-to-r from-[#255456]/92 via-[#007575]/85 to-[#20B2AA]/75" />
 
-        <div className="relative z-10 p-8 md:p-14 text-center text-white space-y-5">
-          <div className="inline-flex items-center gap-2 bg-white/15 border border-[#7FFFD4]/40 text-[#7FFFD4] px-4 py-1.5 rounded-full text-xs font-bold">
-            <Sparkles size={14} /> Phòng thi trắc nghiệm trực tuyến Onl-Learning
+        <div className="relative z-10 p-5 sm:p-8 md:p-14 text-center text-white space-y-4 sm:space-y-5">
+          <div className="inline-flex items-center gap-2 bg-white/15 border border-[#7FFFD4]/40 text-[#7FFFD4] px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-bold">
+            <Sparkles size={14} className="shrink-0" /> Phòng thi trắc nghiệm trực tuyến Onl-Learning
           </div>
-          <h1 className="text-3xl md:text-4xl font-black tracking-tight">
+          <h1 className="text-2xl sm:text-3xl md:text-4xl font-black tracking-tight leading-snug">
             Nhập Mã Đề Hoặc Chọn Đề Luyện Tập Tự Do
           </h1>
           <p className="text-[#AFEEEE] max-w-2xl mx-auto text-sm md:text-base">
@@ -622,14 +527,6 @@ export default function PracticeExams() {
           </div>
         )}
       </section>
-
-      {showGuestModal && (
-        <GuestInfoModal
-          roomCode={examCode.trim()}
-          onClose={() => setShowGuestModal(false)}
-          navigate={navigate}
-        />
-      )}
     </div>
   );
 }

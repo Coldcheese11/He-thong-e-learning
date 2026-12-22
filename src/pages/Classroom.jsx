@@ -30,7 +30,7 @@ import {
   BookOpen,
   QrCode,
 } from 'lucide-react';
-import { isSuperAdminSession } from '../data/platformStore';
+import { verifySessionWithDatabase } from '../utils/authSecurity';
 import NotificationBell from '../components/NotificationBell';
 import ClassQrModal from '../components/ClassQrModal';
 import { formatVietnamDateTime, getExamWindowStatus } from '../utils/examGrading';
@@ -117,13 +117,24 @@ export default function Classroom() {
   // Tham gia nhanh nếu học sinh mở link trực tiếp nhưng chưa vào lớp
   const [joinCodeInput, setJoinCodeInput] = useState('');
 
-  const currentUserRole = localStorage.getItem('user_role');
+  const [verifiedRole, setVerifiedRole] = useState(() => localStorage.getItem('user_role') || 'student');
   const currentUserId = localStorage.getItem('user_id');
   const isTeacherOrAdmin =
-    currentUserRole === 'teacher' ||
-    currentUserRole === 'admin' ||
-    currentUserRole === 'super_admin' ||
-    isSuperAdminSession();
+    verifiedRole === 'teacher' ||
+    verifiedRole === 'admin' ||
+    verifiedRole === 'super_admin';
+
+  useEffect(() => {
+    let cancelled = false;
+    verifySessionWithDatabase().then((res) => {
+      if (!cancelled) {
+        setVerifiedRole(res.user?.role || 'student');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const fetchClassData = useCallback(async () => {
     setLoading(true);

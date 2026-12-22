@@ -8,7 +8,6 @@ const STORAGE_KEYS = {
   COURSES: 'onl_learning_courses_v1',
   POSTS: 'onl_learning_community_posts_v1',
   LOCAL_ACCOUNTS: 'onl_learning_accounts_v1',
-  SUPER_ADMIN_AUTH: 'onl_super_admin_session',
 };
 
 export const STORE_EVENT = 'onl-learning-store-updated';
@@ -532,13 +531,7 @@ const DEFAULT_LOCAL_ACCOUNTS = [
   { id: 'acc-2', full_name: 'Cô Trần Thảo Linh', email: 'linh.anh@onl-learning.vn', phone_number: '0918765432', role: 'teacher' },
   { id: 'acc-3', full_name: 'Nguyễn Minh Quân', email: 'quan.hs@gmail.com', phone_number: '0987112233', role: 'student' },
   { id: 'acc-4', full_name: 'Trần Khánh Vy', email: 'vy.12a1@gmail.com', phone_number: '0976445566', role: 'student' },
-  { id: 'acc-5', full_name: 'Quản Trị Tối Cao', email: 'superadmin@onl-learning.vn', phone_number: '19006868', role: 'super_admin' },
 ];
-
-export const SUPER_ADMIN_CREDENTIALS = {
-  username: 'superadmin@onl-learning.vn',
-  passcode: 'SuperAdmin@2026',
-};
 
 function notifyStoreChanged() {
   if (typeof window !== 'undefined') {
@@ -599,22 +592,6 @@ export function getLocalAccounts() {
 
 export function saveLocalAccounts(list) {
   writeJSON(STORAGE_KEYS.LOCAL_ACCOUNTS, list);
-}
-
-export function isSuperAdminSession() {
-  return (
-    sessionStorage.getItem(STORAGE_KEYS.SUPER_ADMIN_AUTH) === 'true' ||
-    localStorage.getItem('user_role') === 'super_admin'
-  );
-}
-
-export function setSuperAdminSession(active) {
-  if (active) {
-    sessionStorage.setItem(STORAGE_KEYS.SUPER_ADMIN_AUTH, 'true');
-  } else {
-    sessionStorage.removeItem(STORAGE_KEYS.SUPER_ADMIN_AUTH);
-  }
-  notifyStoreChanged();
 }
 
 export function subscribePlatformStore(callback) {

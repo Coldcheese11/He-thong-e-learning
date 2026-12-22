@@ -7,42 +7,52 @@ import {
 } from 'lucide-react';
 import BrandLogo from '../components/BrandLogo';
 import NotificationBell from '../components/NotificationBell';
-
-function readAuthUser() {
-  const id = localStorage.getItem('user_id');
-  if (!id) return null;
-  return {
-    id,
-    name: localStorage.getItem('user_name') || 'Thành viên',
-    role: localStorage.getItem('user_role') || 'student',
-  };
-}
+import {
+  clearAuthSession,
+  getStoredAuthUser,
+  verifySessionWithDatabase,
+} from '../utils/authSecurity';
 
 export default function MainLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [authUser, setAuthUser] = useState(() => readAuthUser());
+  const [authUser, setAuthUser] = useState(() => getStoredAuthUser());
 
   useEffect(() => {
-    const syncAuth = () => setAuthUser(readAuthUser());
+    let cancelled = false;
+    const syncAuth = () => setAuthUser(getStoredAuthUser());
+    const verifySilently = async () => {
+      const stored = getStoredAuthUser();
+      if (!stored) {
+        if (!cancelled) setAuthUser(null);
+        return;
+      }
+      const res = await verifySessionWithDatabase();
+      if (!cancelled) {
+        setAuthUser(res.user || getStoredAuthUser());
+      }
+    };
+
+    verifySilently();
     window.addEventListener('onl-auth-updated', syncAuth);
-    window.addEventListener('storage', syncAuth);
+    window.addEventListener('storage', verifySilently);
     return () => {
+      cancelled = true;
       window.removeEventListener('onl-auth-updated', syncAuth);
-      window.removeEventListener('storage', syncAuth);
+      window.removeEventListener('storage', verifySilently);
     };
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('user_id');
-    localStorage.removeItem('user_name');
-    localStorage.removeItem('user_email');
-    localStorage.removeItem('user_role');
-    window.dispatchEvent(new Event('onl-auth-updated'));
+    clearAuthSession();
+    setAuthUser(null);
     setIsMobileMenuOpen(false);
     navigate('/');
   };
+
+  const isTeacherOrAdmin = authUser?.role === 'teacher' || authUser?.role === 'super_admin';
+  const isSuperAdmin = authUser?.role === 'super_admin';
 
   const allNavItems = [
     { path: '/', label: 'Trang Chủ', icon: Home, exact: true },
@@ -50,12 +60,11 @@ export default function MainLayout() {
     { path: '/exams', label: 'Luyện Đề', icon: FileText },
     { path: '/my-classes', label: 'Lớp Học', icon: GraduationCap },
     { path: '/community', label: 'Cộng Đồng', icon: MessageSquare },
-    { path: '/admin', label: 'Giáo Viên', icon: Settings, hideForStudent: true },
+    { path: '/admin', label: 'Giáo Viên', icon: Settings, teacherOnly: true },
   ];
 
-  const navItems = allNavItems.filter(
-    (item) => !(item.hideForStudent && authUser?.role === 'student')
-  );
+  // Chỉ hiện cổng Giáo Viên khi đã đăng nhập bằng tài khoản Giáo viên hoặc SuperAdmin
+  const navItems = allNavItems.filter((item) => !item.teacherOnly || isTeacherOrAdmin);
 
   const isActive = (path, exact = false) => {
     if (exact) return location.pathname === path || location.pathname.startsWith('/teachers/');
@@ -96,19 +105,21 @@ export default function MainLayout() {
             })}
           </nav>
 
-          {/* Nhóm nút chức năng hệ thống bên phải (tách riêng từng ô, luôn thẳng 1 hàng) */}
+          {/* Nhóm nút chức năng hệ thống bên phải (Ẩn hoàn toàn nút Quản Trị với khách/học sinh/giáo viên) */}
           <div className="hidden xl:flex items-center gap-2 shrink-0 pl-2 border-l border-[#AFEEEE]">
-            <Link
-              to="/super-admin"
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
-                location.pathname === '/super-admin'
-                  ? 'bg-[#255456] text-[#7FFFD4] border-[#255456] shadow-md'
-                  : 'bg-[#255456]/95 text-[#7FFFD4] border-[#367588] hover:bg-[#007575] hover:text-white'
-              }`}
-            >
-              <ShieldAlert size={15} className="shrink-0" />
-              <span>SuperAdmin</span>
-            </Link>
+            {isSuperAdmin && (
+              <Link
+                to="/super-admin"
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
+                  location.pathname === '/super-admin'
+                    ? 'bg-[#255456] text-[#7FFFD4] border-[#255456] shadow-md'
+                    : 'bg-[#255456]/95 text-[#7FFFD4] border-[#367588] hover:bg-[#007575] hover:text-white'
+                }`}
+              >
+                <ShieldAlert size={15} className="shrink-0" />
+                <span>Quản Trị</span>
+              </Link>
+            )}
 
             <NotificationBell />
 
@@ -199,14 +210,16 @@ export default function MainLayout() {
                   </Link>
                 );
               })}
-              <Link
-                to="/super-admin"
-                onClick={() => setIsMobileMenuOpen(false)}
-                className="flex items-center gap-2 px-3.5 py-3 rounded-xl border border-[#367588] bg-[#255456] text-[#7FFFD4] text-sm font-bold whitespace-nowrap justify-center"
-              >
-                <ShieldAlert size={17} />
-                <span>SuperAdmin</span>
-              </Link>
+              {isSuperAdmin && (
+                <Link
+                  to="/super-admin"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="flex items-center gap-2 px-3.5 py-3 rounded-xl border border-[#367588] bg-[#255456] text-[#7FFFD4] text-sm font-bold whitespace-nowrap justify-center"
+                >
+                  <ShieldAlert size={17} />
+                  <span>Quản Trị</span>
+                </Link>
+              )}
               {authUser ? (
                 <button
                   type="button"
@@ -323,15 +336,23 @@ export default function MainLayout() {
               </ul>
             </div>
 
-            {/* Cột 3: Tài khoản & Quản lý */}
+            {/* Cột 3: Tài khoản & Tiện ích (Phân quyền hiển thị theo đúng vai trò) */}
             <div>
               <h4 className="text-sm font-black uppercase tracking-wider text-[#7FFFD4] mb-4">Tài khoản & Tiện ích</h4>
               <ul className="space-y-2.5 text-sm text-[#AFEEEE]">
-                <li><Link to="/profile" className="hover:text-white transition-colors">Thông tin tài khoản</Link></li>
-                <li><Link to="/admin" className="hover:text-white transition-colors">Cổng Giáo viên</Link></li>
-                <li><Link to="/admin/smart-upload" className="hover:text-white transition-colors">Tải & Soạn đề thông minh</Link></li>
-                <li><Link to="/admin/library" className="hover:text-white transition-colors">Ngân hàng câu hỏi</Link></li>
-                <li><Link to="/super-admin" className="hover:text-white transition-colors">Cổng Quản trị SuperAdmin</Link></li>
+                <li><Link to={authUser ? '/profile' : '/auth'} className="hover:text-white transition-colors">{authUser ? 'Thông tin tài khoản' : 'Đăng nhập / Đăng ký'}</Link></li>
+                <li><Link to="/exams" className="hover:text-white transition-colors">Luyện đề & Xem điểm</Link></li>
+                <li><Link to="/my-classes" className="hover:text-white transition-colors">Lớp học của tôi</Link></li>
+                {isTeacherOrAdmin && (
+                  <>
+                    <li><Link to="/admin" className="hover:text-white transition-colors">Cổng Giáo viên</Link></li>
+                    <li><Link to="/admin/smart-upload" className="hover:text-white transition-colors">Tải & Soạn đề thông minh</Link></li>
+                    <li><Link to="/admin/library" className="hover:text-white transition-colors">Ngân hàng câu hỏi</Link></li>
+                  </>
+                )}
+                {isSuperAdmin && (
+                  <li><Link to="/super-admin" className="hover:text-white transition-colors font-bold text-[#7FFFD4]">Bảng điều khiển Quản trị</Link></li>
+                )}
               </ul>
             </div>
 

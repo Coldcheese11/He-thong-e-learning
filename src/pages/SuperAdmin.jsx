@@ -1,15 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldAlert, Plus, Trash2, Edit, Save, BookOpen, Layers, ArrowLeft,
-  Users, FileText, MessageSquare, GraduationCap, Lock, LogOut, X, CheckCircle, Palette
+  Users, FileText, MessageSquare, GraduationCap, Lock, LogOut, X, CheckCircle, Palette, ShieldCheck, LogIn
 } from 'lucide-react';
 import SuperAdminThemePanel from '../components/SuperAdminThemePanel';
 import { supabase } from '../supabaseClient';
 import {
   COURSE_CATEGORIES,
   COURSE_GRADES,
-  SUPER_ADMIN_CREDENTIALS,
   getCourses,
   getTeachers,
   saveTeachers,
@@ -17,10 +16,16 @@ import {
   saveCommunityPosts,
   getLocalAccounts,
   saveLocalAccounts,
-  isSuperAdminSession,
-  setSuperAdminSession,
   subscribePlatformStore,
 } from '../data/platformStore';
+import {
+  clearAuthSession,
+  fetchSecurityPolicy,
+  getCachedSecurityPolicy,
+  hashPassword,
+  saveSecurityPolicy,
+  verifySessionWithDatabase,
+} from '../utils/authSecurity';
 import {
   fetchAllCoursesMerged,
   upsertCourseRecord,
@@ -39,14 +44,47 @@ const COVER_OPTIONS = [
 ];
 
 export default function SuperAdmin() {
-  // Bảo vệ truy cập: Chỉ SuperAdmin xác thực mới vào được
-  const [authorized, setAuthorized] = useState(() => isSuperAdminSession());
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [authError, setAuthError] = useState('');
+  const navigate = useNavigate();
+  // Xác thực quyền SuperAdmin TRỰC TIẾP với bảng users trên Supabase (chống giả mạo localStorage qua F12)
+  const [authStatus, setAuthStatus] = useState('checking'); // 'checking' | 'authorized' | 'denied' | 'network_error'
+  const [verifiedAdmin, setVerifiedAdmin] = useState(null);
+  const authorized = authStatus === 'authorized';
+
+  // Chính sách bảo mật đăng ký Giáo viên (cấu hình trực tiếp trong Tab Tài khoản)
+  const [securityPolicy, setSecurityPolicy] = useState(() => getCachedSecurityPolicy());
+  const [savingPolicy, setSavingPolicy] = useState(false);
 
   const [activeTab, setActiveTab] = useState('subjects');
   const [statusBanner, setStatusBanner] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const verifyAccess = async () => {
+      setAuthStatus('checking');
+      const res = await verifySessionWithDatabase({ allowedRoles: ['super_admin'], force: true });
+      if (cancelled) return;
+      if (res.ok) {
+        setVerifiedAdmin(res.user);
+        setAuthStatus('authorized');
+      } else if (res.reason === 'network_error') {
+        setVerifiedAdmin(null);
+        setAuthStatus('network_error');
+      } else {
+        setVerifiedAdmin(null);
+        setAuthStatus('denied');
+      }
+    };
+    verifyAccess();
+
+    const onAuthChanged = () => verifyAccess();
+    window.addEventListener('onl-auth-updated', onAuthChanged);
+    window.addEventListener('storage', onAuthChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('onl-auth-updated', onAuthChanged);
+      window.removeEventListener('storage', onAuthChanged);
+    };
+  }, []);
 
   // 1. Môn học / Danh mục (Supabase subjects)
   const [subjects, setSubjects] = useState([]);
@@ -149,6 +187,7 @@ export default function SuperAdmin() {
         }
         if (examData) setExams(examData);
         if (courseRes?.courses) setCourses(courseRes.courses);
+        fetchSecurityPolicy().then((p) => setSecurityPolicy(p));
 
         // Gộp bài viết & bình luận từ Supabase + cục bộ để SuperAdmin kiểm duyệt đầy đủ
         const localPosts = getCommunityPosts();
@@ -225,32 +264,24 @@ export default function SuperAdmin() {
     });
   }, [authorized]);
 
-  const handleSuperAdminLogin = (e) => {
-    e.preventDefault();
-    if (
-      loginEmail.trim().toLowerCase() === SUPER_ADMIN_CREDENTIALS.username &&
-      loginPass === SUPER_ADMIN_CREDENTIALS.passcode
-    ) {
-      setSuperAdminSession(true);
-      setAuthorized(true);
-      setAuthError('');
-    } else {
-      setAuthError('Sai tài khoản hoặc mã khóa SuperAdmin! Chỉ quản trị tối cao mới có quyền truy cập.');
-    }
+  const handleSuperAdminLogout = () => {
+    clearAuthSession();
+    setVerifiedAdmin(null);
+    setAuthStatus('denied');
+    navigate('/auth');
   };
 
-  const handleSuperAdminLogout = () => {
-    setSuperAdminSession(false);
-    if (localStorage.getItem('user_role') === 'super_admin') {
-      localStorage.removeItem('user_id');
-      localStorage.removeItem('user_name');
-      localStorage.removeItem('user_email');
-      localStorage.removeItem('user_role');
-      window.dispatchEvent(new Event('onl-auth-updated'));
+  const handleSaveSecurityPolicy = async (e) => {
+    e.preventDefault();
+    setSavingPolicy(true);
+    const res = await saveSecurityPolicy(securityPolicy);
+    setSavingPolicy(false);
+    if (res.ok) {
+      setSecurityPolicy(res.policy);
+      flashBanner('✅ Đã cập nhật chính sách bảo mật đăng ký Giáo viên!');
+    } else {
+      flashBanner('⚠️ Đã lưu tạm trên máy (lỗi đồng bộ Supabase: ' + (res.error || '') + ')');
     }
-    setAuthorized(false);
-    setLoginEmail('');
-    setLoginPass('');
   };
 
   // ================= 1. CRUD MÔN HỌC / DANH MỤC =================
@@ -475,13 +506,13 @@ export default function SuperAdmin() {
       try {
         const baseAcc = {
           full_name: accountForm.full_name.trim(),
-          email: accountForm.email.trim(),
+          email: accountForm.email.trim().toLowerCase(),
           phone_number: accountForm.phone_number.trim() || null,
           role: accountForm.role,
         };
-        const extAcc = accountForm.password_hash?.trim()
-          ? { ...baseAcc, password_hash: accountForm.password_hash.trim() }
-          : baseAcc;
+        const rawPass = accountForm.password_hash?.trim();
+        const hashedPass = rawPass ? await hashPassword(rawPass) : '';
+        const extAcc = hashedPass ? { ...baseAcc, password_hash: hashedPass } : baseAcc;
 
         if (editingAccountId) {
           let { error } = await supabase.from('users').update(extAcc).eq('id', editingAccountId);
@@ -622,9 +653,19 @@ export default function SuperAdmin() {
   };
 
   // =========================================================================
-  // MÀN HÌNH KHÓA: CHỈ SUPERADMIN MỚI ĐƯỢC VÀO
+  // MÀN HÌNH XÁC THỰC & CHẶN TRUY CẬP TRÁI PHÉP (KHÔNG HIỂN THỊ MẬT KHẨU TEST)
   // =========================================================================
+  if (authStatus === 'checking') {
+    return (
+      <div className="min-h-screen bg-[#F4FAFA] flex flex-col items-center justify-center gap-3 p-6 text-[#008B8B]">
+        <div className="w-11 h-11 rounded-full border-4 border-[#AFEEEE] border-t-[#008B8B] animate-spin" />
+        <p className="text-sm font-black">Đang xác thực quyền Quản trị viên với máy chủ...</p>
+      </div>
+    );
+  }
+
   if (!authorized) {
+    const isOfflineErr = authStatus === 'network_error';
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#255456] via-[#007575] to-[#008B8B] flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-[#7FFFD4]/40">
@@ -632,63 +673,41 @@ export default function SuperAdmin() {
             <div className="w-16 h-16 rounded-2xl bg-white/10 border border-[#7FFFD4]/40 flex items-center justify-center mx-auto mb-2">
               <Lock size={30} className="text-[#7FFFD4]" />
             </div>
-            <h1 className="text-2xl font-black">Cổng Quản Trị SuperAdmin</h1>
-            <p className="text-xs text-[#AFEEEE]">
-              Khu vực hạn chế — Chỉ quản trị viên tối cao mới có quyền truy cập và chỉnh sửa toàn bộ hệ thống Onl-Learning.
+            <h1 className="text-2xl font-black">
+              {isOfflineErr ? 'Không thể kết nối xác thực' : 'Khu Vực Hạn Chế (403)'}
+            </h1>
+            <p className="text-xs text-[#AFEEEE] leading-relaxed">
+              {isOfflineErr
+                ? 'Kết nối mạng đang bị gián đoạn nên hệ thống chưa thể xác minh quyền Quản trị viên. Vui lòng kiểm tra Internet và thử lại.'
+                : 'Chỉ tài khoản có vai trò Quản trị viên (super_admin) đã đăng nhập mới có quyền truy cập trang này.'}
             </p>
           </div>
 
-          <form onSubmit={handleSuperAdminLogin} className="p-7 space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-[#255456] mb-1">Email SuperAdmin *</label>
-              <input
-                type="email"
-                required
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="superadmin@onl-learning.vn"
-                className="w-full px-4 py-3 rounded-xl border border-[#5F9EA0]/40 focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-[#255456] mb-1">Mã bảo mật (Passcode) *</label>
-              <input
-                type="password"
-                required
-                value={loginPass}
-                onChange={(e) => setLoginPass(e.target.value)}
-                placeholder="Nhập mã bảo mật SuperAdmin..."
-                className="w-full px-4 py-3 rounded-xl border border-[#5F9EA0]/40 focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none text-sm"
-              />
-            </div>
-
-            {authError && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs font-bold">
-                {authError}
-              </div>
+          <div className="p-7 space-y-3 text-center">
+            {isOfflineErr ? (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="w-full bg-[#008B8B] hover:bg-[#006D5B] text-white font-black py-3.5 rounded-xl shadow-md transition-colors"
+              >
+                Thử kết nối lại
+              </button>
+            ) : (
+              <Link
+                to="/auth"
+                className="w-full inline-flex items-center justify-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white font-black py-3.5 rounded-xl shadow-md transition-colors"
+              >
+                <LogIn size={17} /> Đăng nhập bằng tài khoản của bạn
+              </Link>
             )}
-
-            <button
-              type="submit"
-              className="w-full bg-[#008B8B] hover:bg-[#006D5B] text-white font-black py-3.5 rounded-xl shadow-md transition-colors"
-            >
-              Xác Thực & Vào Quản Trị
-            </button>
-
-            <div className="bg-[#F4FAFA] border border-[#AFEEEE] rounded-xl p-3 text-[11px] text-[#367588] space-y-1">
-              <p className="font-bold text-[#255456]">Thông tin test SuperAdmin mặc định:</p>
-              <p>Email: <code className="font-mono font-bold text-[#007575]">{SUPER_ADMIN_CREDENTIALS.username}</code></p>
-              <p>Mã bảo mật: <code className="font-mono font-bold text-[#007575]">{SUPER_ADMIN_CREDENTIALS.passcode}</code></p>
-            </div>
 
             <Link
               to="/"
-              className="block text-center text-xs font-bold text-[#367588] hover:text-[#008B8B] pt-1"
+              className="block w-full py-3 rounded-xl border border-[#AFEEEE] bg-[#F4FAFA] text-xs font-bold text-[#367588] hover:text-[#008B8B] transition-colors"
             >
               ← Quay về Trang Chủ Onl-Learning
             </Link>
-          </form>
+          </div>
         </div>
       </div>
     );
@@ -718,7 +737,7 @@ export default function SuperAdmin() {
               BẢNG ĐIỀU KHIỂN SUPER ADMIN — ONL-LEARNING
             </h1>
             <p className="mt-1.5 text-sm text-[#AFEEEE]">
-              Toàn quyền thêm / sửa / xóa danh mục, khóa học, giáo viên, bài thi, tài khoản và kiểm duyệt bài viết / bình luận cộng đồng.
+              Đang đăng nhập: <strong className="text-white">{verifiedAdmin?.name || 'Quản trị viên'}</strong> ({verifiedAdmin?.email || 'super_admin'}) — Toàn quyền quản trị hệ thống Onl-Learning.
             </p>
           </div>
 
@@ -1186,7 +1205,61 @@ export default function SuperAdmin() {
         {/* TAB 4: QUẢN LÝ TẤT CẢ TÀI KHOẢN GIÁO VIÊN & HỌC SINH          */}
         {/* ============================================================== */}
         {activeTab === 'accounts' && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="space-y-6">
+            {/* BẢNG CẤU HÌNH BẢO MẬT ĐĂNG KÝ GIÁO VIÊN */}
+            <form
+              onSubmit={handleSaveSecurityPolicy}
+              className="bg-white rounded-2xl border-2 border-[#48D1CC]/70 p-5 shadow-sm flex flex-col lg:flex-row lg:items-end justify-between gap-4"
+            >
+              <div className="space-y-1.5 flex-1">
+                <h3 className="text-base font-black text-[#255456] flex items-center gap-2">
+                  <ShieldCheck size={18} className="text-[#008B8B]" /> Bảo mật Phân Quyền Đăng Ký Giáo Viên
+                </h3>
+                <p className="text-xs text-gray-600 leading-relaxed">
+                  Chặn học sinh tự chọn vai trò Giáo viên lúc đăng ký. Khi tắt đăng ký tự do, giáo viên mới phải nhập <strong>Mã xác thực</strong> bên dưới (hoặc bạn tạo/nâng quyền trực tiếp trong danh sách tài khoản).
+                </p>
+                <label className="inline-flex items-center gap-2 pt-1 text-xs font-bold text-[#255456] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(securityPolicy.allowOpenTeacherSignup)}
+                    onChange={(e) =>
+                      setSecurityPolicy((prev) => ({
+                        ...prev,
+                        allowOpenTeacherSignup: e.target.checked,
+                      }))
+                    }
+                    className="w-4 h-4 accent-[#008B8B]"
+                  />
+                  Cho phép mọi người tự do đăng ký làm Giáo viên (không khuyến nghị khi vận hành chính thức)
+                </label>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 shrink-0">
+                <div>
+                  <label className="block text-[11px] font-black uppercase text-[#367588] mb-1">
+                    Mã xác thực Giáo viên (bỏ trống = khóa hẳn)
+                  </label>
+                  <input
+                    type="text"
+                    value={securityPolicy.teacherInviteCode || ''}
+                    onChange={(e) =>
+                      setSecurityPolicy((prev) => ({ ...prev, teacherInviteCode: e.target.value }))
+                    }
+                    placeholder="VD: GV-ONL-2026"
+                    className="w-full sm:w-56 px-3.5 py-2.5 border border-[#5F9EA0]/50 rounded-xl text-sm font-mono font-bold text-[#255456] focus:border-[#008B8B] outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingPolicy}
+                  className="px-5 py-2.5 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white font-black text-sm shadow-xs disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  {savingPolicy ? 'Đang lưu...' : 'Lưu Bảo Mật'}
+                </button>
+              </div>
+            </form>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <form onSubmit={handleSaveAccount} className="bg-white rounded-2xl border border-[#AFEEEE] p-6 shadow-sm h-fit space-y-3.5">
               <div className="flex items-center justify-between border-b border-[#AFEEEE]/60 pb-3">
                 <h2 className="text-lg font-black text-[#255456]">
@@ -1320,6 +1393,7 @@ export default function SuperAdmin() {
                   ))}
                 </tbody>
               </table>
+            </div>
             </div>
           </div>
         )}

@@ -25,7 +25,7 @@ import NotificationBell from '../components/NotificationBell';
 import OnlineStatusWidget from '../components/OnlineStatusWidget';
 import SiteFooter from '../components/SiteFooter';
 import LiveExamMonitorToast from '../components/LiveExamMonitorToast';
-import { isSuperAdminSession } from '../data/platformStore';
+import { verifySessionWithDatabase } from '../utils/authSecurity';
 import {
   getDesktopNotificationPermission,
   isDesktopAlertEnabled,
@@ -33,12 +33,6 @@ import {
   requestDesktopNotificationPermission,
   setDesktopAlertEnabled,
 } from '../utils/liveExamMonitor';
-
-function hasTeacherAccess() {
-  const role = localStorage.getItem('user_role');
-  const userId = localStorage.getItem('user_id');
-  return Boolean((userId && (role === 'teacher' || role === 'super_admin')) || isSuperAdminSession());
-}
 
 const MENU_ITEMS = [
   { path: '/admin', icon: Home, label: 'Dashboard', exact: true },
@@ -56,19 +50,41 @@ const AdminLayout = () => {
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
-  const [allowed, setAllowed] = useState(() => hasTeacherAccess());
+  const [authStatus, setAuthStatus] = useState('checking'); // 'checking' | 'allowed' | 'denied' | 'network_error'
+  const [verifiedUser, setVerifiedUser] = useState(null);
   const [desktopAlertOn, setDesktopAlertOn] = useState(
     () => getDesktopNotificationPermission() === 'granted' && isDesktopAlertEnabled()
   );
 
   useEffect(() => {
-    const syncRole = () => setAllowed(hasTeacherAccess());
+    let cancelled = false;
+    const verifyAccess = async (force = false) => {
+      const res = await verifySessionWithDatabase({
+        allowedRoles: ['teacher', 'super_admin'],
+        force,
+      });
+      if (cancelled) return;
+      if (res.ok) {
+        setVerifiedUser(res.user);
+        setAuthStatus('allowed');
+      } else if (res.reason === 'network_error') {
+        setVerifiedUser(null);
+        setAuthStatus('network_error');
+      } else {
+        setVerifiedUser(null);
+        setAuthStatus('denied');
+      }
+    };
+
+    verifyAccess(false);
+    const syncRole = () => verifyAccess(true);
     const syncAlertPref = () =>
       setDesktopAlertOn(getDesktopNotificationPermission() === 'granted' && isDesktopAlertEnabled());
     window.addEventListener('onl-auth-updated', syncRole);
     window.addEventListener('storage', syncRole);
     window.addEventListener('onl-desktop-alert-pref-changed', syncAlertPref);
     return () => {
+      cancelled = true;
       window.removeEventListener('onl-auth-updated', syncRole);
       window.removeEventListener('storage', syncRole);
       window.removeEventListener('onl-desktop-alert-pref-changed', syncAlertPref);
@@ -113,31 +129,55 @@ const AdminLayout = () => {
   const handleGoHome = () => navigate('/');
   const closeMenu = () => setIsMobileMenuOpen(false);
 
-  const teacherName = localStorage.getItem('user_name') || 'Giáo viên';
-  const teacherRole = localStorage.getItem('user_role') === 'super_admin' ? 'SuperAdmin' : 'Giáo viên';
+  const teacherName = verifiedUser?.name || localStorage.getItem('user_name') || 'Giáo viên';
+  const teacherRole = verifiedUser?.role === 'super_admin' ? 'Quản trị viên' : 'Giáo viên';
 
-  if (!allowed) {
+  if (authStatus === 'checking') {
+    return (
+      <div className="min-h-screen admin-ambient-bg flex flex-col items-center justify-center gap-3 p-6 text-[#008B8B]">
+        <div className="w-10 h-10 rounded-full border-4 border-[#AFEEEE] border-t-[#008B8B] animate-spin" />
+        <p className="text-sm font-bold">Đang xác thực quyền Giáo viên...</p>
+      </div>
+    );
+  }
+
+  if (authStatus !== 'allowed') {
     const currentRole = localStorage.getItem('user_role');
     const currentName = localStorage.getItem('user_name');
+    const isNetErr = authStatus === 'network_error';
     return (
       <div className="min-h-screen admin-ambient-bg flex items-center justify-center p-6">
         <div className="ios-glass-panel rounded-3xl p-8 md:p-10 max-w-md w-full text-center space-y-5">
           <div className="w-16 h-16 rounded-2xl bg-[#AFEEEE]/60 text-[#008B8B] flex items-center justify-center mx-auto shadow-inner">
             <ShieldAlert size={34} />
           </div>
-          <h1 className="text-2xl font-black text-[#255456]">Khu Vực Dành Riêng Cho Giáo Viên</h1>
+          <h1 className="text-2xl font-black text-[#255456]">
+            {isNetErr ? 'Không thể kết nối xác thực' : 'Khu Vực Dành Riêng Cho Giáo Viên'}
+          </h1>
           <p className="text-sm text-gray-600 leading-relaxed">
-            {currentRole === 'student'
+            {isNetErr
+              ? 'Kết nối Internet đang bị gián đoạn nên chưa thể xác minh tài khoản Giáo viên. Vui lòng kiểm tra mạng và thử lại.'
+              : currentRole === 'student'
               ? `Bạn đang đăng nhập bằng tài khoản Học sinh (${currentName || 'Học viên'}). Vui lòng đăng nhập bằng tài khoản Giáo viên hoặc Quản trị viên để tạo đề thi, quản lý lớp và đăng bài giảng.`
-              : 'Vui lòng đăng nhập hoặc đăng ký tài khoản Giáo viên để truy cập Cổng Giáo Viên (tạo khóa học, bài giảng, đề thi và quản lý lớp học).'}
+              : 'Vui lòng đăng nhập bằng tài khoản Giáo viên để truy cập Cổng Giáo Viên (tạo khóa học, bài giảng, đề thi và quản lý lớp học).'}
           </p>
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
-            <Link
-              to="/auth"
-              className="flex-1 inline-flex items-center justify-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white px-5 py-3 rounded-xl font-bold shadow-md transition-colors"
-            >
-              <LogIn size={17} /> Đăng nhập Giáo Viên
-            </Link>
+            {isNetErr ? (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex-1 inline-flex items-center justify-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white px-5 py-3 rounded-xl font-bold shadow-md transition-colors"
+              >
+                Thử kết nối lại
+              </button>
+            ) : (
+              <Link
+                to="/auth"
+                className="flex-1 inline-flex items-center justify-center gap-2 bg-[#008B8B] hover:bg-[#006D5B] text-white px-5 py-3 rounded-xl font-bold shadow-md transition-colors"
+              >
+                <LogIn size={17} /> Đăng nhập Giáo Viên
+              </Link>
+            )}
             <Link
               to="/"
               className="flex-1 inline-flex items-center justify-center ios-glass-btn text-[#255456] px-5 py-3 rounded-xl font-bold"

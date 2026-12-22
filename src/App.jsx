@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import OnlineStatusWidget from './components/OnlineStatusWidget';
+import NetworkStatusBanner from './components/NetworkStatusBanner';
 import {
   applySiteTheme,
   getStoredSiteTheme,
@@ -74,6 +75,7 @@ function App() {
 
   return (
     <BrowserRouter>
+      <NetworkStatusBanner />
       <PresenceOverlay />
       <Suspense fallback={<RouteLoader />}>
         <Routes>
