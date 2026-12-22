@@ -15,10 +15,12 @@ import {
   QrCode,
   X,
   ArrowRight,
+  School,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import BrandLogo from '../components/BrandLogo';
 import { createNotification } from '../utils/notifications';
+import { setUserSchoolLocal } from '../utils/schoolMeta';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
@@ -52,6 +54,7 @@ export default function Auth() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [schoolName, setSchoolName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [teacherCodeInput, setTeacherCodeInput] = useState('');
@@ -347,29 +350,45 @@ export default function Auth() {
         return;
       }
 
+      const cleanSchool = schoolName.trim();
       const hashedPassword = await hashPassword(password);
-      const payload = {
+      const basePayload = {
         full_name: cleanName,
         email: cleanEmail,
         phone_number: cleanPhone || null,
         role: safeRole,
         password_hash: hashedPassword,
       };
+      const payloadWithSchool = cleanSchool
+        ? { ...basePayload, school_name: cleanSchool }
+        : basePayload;
 
-      const { data: inserted, error } = await supabase
+      let { data: inserted, error } = await supabase
         .from('users')
-        .insert([payload])
+        .insert([payloadWithSchool])
         .select()
         .single();
 
+      // Fallback êm nếu Supabase chưa chạy SQL thêm cột school_name
+      if (error && /school_name|column|schema/i.test(error.message || '')) {
+        const retry = await supabase.from('users').insert([basePayload]).select().single();
+        inserted = retry.data;
+        error = retry.error;
+      }
+
       if (error) throw error;
+
+      if (inserted?.id && cleanSchool) {
+        setUserSchoolLocal(inserted.id, cleanSchool);
+      }
+      const userWithSchool = inserted ? { ...inserted, school_name: inserted.school_name || cleanSchool } : inserted;
 
       setSuccessMsg(
         pendingClass
           ? `Đăng ký thành công! Đang đưa bạn vào lớp ${pendingClass.name}...`
           : 'Đăng ký tài khoản thành công! Đang chuyển vào hệ thống...'
       );
-      await saveSessionAndRedirect(inserted);
+      await saveSessionAndRedirect(userWithSchool);
     } catch (err) {
       setErrorMsg('Không thể đăng ký tài khoản: ' + (err.message || 'Lỗi máy chủ Supabase.'));
     } finally {
@@ -709,20 +728,38 @@ export default function Auth() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold uppercase text-[#367588] mb-1">
-                  Email đăng nhập *
-                </label>
-                <div className="relative">
-                  <Mail size={16} className="absolute left-3.5 top-3 text-[#5F9EA0]" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="email.cua.ban@gmail.com"
-                    className="w-full pl-10 pr-3 py-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm focus:border-[#008B8B] outline-none"
-                  />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase text-[#367588] mb-1">
+                    Email đăng nhập *
+                  </label>
+                  <div className="relative">
+                    <Mail size={16} className="absolute left-3.5 top-3 text-[#5F9EA0]" />
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="email.cua.ban@gmail.com"
+                      className="w-full pl-10 pr-3 py-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm focus:border-[#008B8B] outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase text-[#367588] mb-1">
+                    Trường học / Đơn vị
+                  </label>
+                  <div className="relative">
+                    <School size={16} className="absolute left-3.5 top-3 text-[#5F9EA0]" />
+                    <input
+                      type="text"
+                      value={schoolName}
+                      onChange={(e) => setSchoolName(e.target.value)}
+                      placeholder="VD: THPT Chu Văn An"
+                      className="w-full pl-10 pr-3 py-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm focus:border-[#008B8B] outline-none"
+                    />
+                  </div>
                 </div>
               </div>
 

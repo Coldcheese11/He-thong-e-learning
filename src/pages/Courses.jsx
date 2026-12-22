@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Search, Filter, Star, BookOpen, Users, Clock,
-  ChevronLeft, ChevronRight, Layers, Sparkles, X
+  ChevronLeft, ChevronRight, Layers, Sparkles, X, School
 } from 'lucide-react';
 import {
   COURSE_CATEGORIES,
@@ -57,6 +57,7 @@ export default function Courses() {
         c.title.toLowerCase().includes(kw) ||
         c.subject.toLowerCase().includes(kw) ||
         c.teacherName.toLowerCase().includes(kw) ||
+        (c.schoolName || '').toLowerCase().includes(kw) ||
         (c.description || '').toLowerCase().includes(kw);
       return matchCat && matchGrade && matchRating && matchKw;
     });
@@ -380,8 +381,8 @@ export default function Courses() {
                           {course.title}
                         </h3>
 
-                        {/* Người đăng khóa học */}
-                        <div className="flex items-center gap-2 mb-3">
+                        {/* Người đăng khóa học & Trường */}
+                        <div className="flex items-center gap-2 mb-2">
                           <img
                             src={course.teacherAvatar || '/images/teacher-1.jpg'}
                             alt={course.teacherName}
@@ -391,6 +392,12 @@ export default function Courses() {
                             {course.teacherName}
                           </span>
                         </div>
+                        {course.schoolName && (
+                          <div className="mb-2.5 inline-flex items-center gap-1 text-[11px] font-bold text-[#007575] bg-[#E8F8F8] border border-[#AFEEEE] px-2 py-0.5 rounded-lg max-w-full truncate">
+                            <School size={11} className="shrink-0" />
+                            <span className="truncate">{course.schoolName}</span>
+                          </div>
+                        )}
 
                         {/* Đánh giá 1–5 sao */}
                         <div className="flex items-center gap-1 mb-3">

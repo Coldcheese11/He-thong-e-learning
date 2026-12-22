@@ -14,6 +14,7 @@ import {
   Image as ImageIcon,
   Link2,
   Paperclip,
+  School,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { getCourses, saveCourses, subscribePlatformStore } from '../data/platformStore';
@@ -155,6 +156,11 @@ export default function CourseDetail() {
                   <span className="bg-white/20 backdrop-blur-sm text-white text-xs font-bold px-3 py-1 rounded-full">
                     {course.grade}
                   </span>
+                  {course.schoolName && (
+                    <span className="bg-white/20 backdrop-blur-sm text-[#7FFFD4] text-xs font-bold px-3 py-1 rounded-full inline-flex items-center gap-1">
+                      <School size={12} /> {course.schoolName}
+                    </span>
+                  )}
                   {course.source === 'supabase' && (
                     <span className="bg-[#008B8B] text-white text-xs font-bold px-3 py-1 rounded-full">
                       Khóa học trực tiếp

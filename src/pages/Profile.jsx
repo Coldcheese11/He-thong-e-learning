@@ -1,14 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import { User, Key, Save, ShieldCheck, Phone, Mail, ArrowLeft, LogIn, LogOut } from 'lucide-react';
+import { User, Key, Save, ShieldCheck, Phone, Mail, ArrowLeft, LogIn, LogOut, School } from 'lucide-react';
 import { clearAuthSession, hashPassword } from '../utils/authSecurity';
+import { getUserSchoolName, setUserSchoolLocal } from '../utils/schoolMeta';
 
 export default function Profile() {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [fullName, setFullName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
+  const [schoolName, setSchoolName] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -29,19 +31,23 @@ export default function Profile() {
         setUser(fallbackUser);
         setFullName(fallbackUser.full_name);
         setPhoneNumber('');
+        setSchoolName(localStorage.getItem('user_school') || '');
         return;
       }
 
       try {
         const { data, error } = await supabase.from('users').select('*').eq('id', userId).single();
         if (error || !data) throw error || new Error('Không tìm thấy tài khoản');
-        setUser(data);
+        const resolvedSchool = getUserSchoolName(data);
+        setUser({ ...data, school_name: resolvedSchool });
         setFullName(data.full_name || '');
         setPhoneNumber(data.phone_number || '');
+        setSchoolName(resolvedSchool);
       } catch {
         setUser(fallbackUser);
         setFullName(fallbackUser.full_name);
         setPhoneNumber('');
+        setSchoolName(localStorage.getItem('user_school') || '');
       }
     };
     fetchUser();
@@ -67,7 +73,8 @@ export default function Profile() {
         return;
       }
 
-      const updateData = {
+      const cleanSchool = schoolName.trim();
+      const baseUpdateData = {
         full_name: fullName.trim(),
         phone_number: phoneNumber.trim() || null,
       };
@@ -77,13 +84,25 @@ export default function Profile() {
           setLoading(false);
           return;
         }
-        updateData.password_hash = await hashPassword(password.trim());
+        baseUpdateData.password_hash = await hashPassword(password.trim());
       }
 
-      const { error } = await supabase.from('users').update(updateData).eq('id', user.id);
+      let { error } = await supabase
+        .from('users')
+        .update({ ...baseUpdateData, school_name: cleanSchool || null })
+        .eq('id', user.id);
+
+      if (error && /school_name|column|schema/i.test(error.message || '')) {
+        const retry = await supabase.from('users').update(baseUpdateData).eq('id', user.id);
+        error = retry.error;
+      }
       if (error) throw error;
 
       localStorage.setItem('user_name', fullName.trim());
+      if (cleanSchool) localStorage.setItem('user_school', cleanSchool);
+      else localStorage.removeItem('user_school');
+      setUserSchoolLocal(user.id, cleanSchool);
+      setUser((prev) => (prev ? { ...prev, full_name: fullName.trim(), school_name: cleanSchool } : prev));
       window.dispatchEvent(new Event('onl-auth-updated'));
       setMessage('✅ Cập nhật thông tin thành công!');
       setPassword('');
@@ -144,6 +163,11 @@ export default function Profile() {
                   : 'Học Sinh'}
               </span>
               {user.email && <span className="text-xs font-medium">{user.email}</span>}
+              {schoolName && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold bg-white/15 px-2.5 py-0.5 rounded-full">
+                  <School size={12} /> {schoolName}
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -182,6 +206,24 @@ export default function Profile() {
                 onChange={(e) => setFullName(e.target.value)}
                 className="w-full pl-11 pr-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none transition-all text-sm"
                 placeholder="Nhập họ và tên..."
+              />
+            </div>
+          </div>
+
+          {/* Trường học / Đơn vị công tác */}
+          <div>
+            <label className="block text-sm font-bold text-[#255456] mb-1.5">
+              Trường học / Đơn vị (Để trống nếu muốn xóa)
+            </label>
+            <div className="relative">
+              <School className="absolute left-4 top-3.5 text-[#5F9EA0]" size={18} />
+              <input
+                type="text"
+                disabled={user.isLocalPreview}
+                value={schoolName}
+                onChange={(e) => setSchoolName(e.target.value)}
+                placeholder="VD: THPT Chu Văn An, Hà Nội..."
+                className="w-full pl-11 pr-4 py-3 border border-[#5F9EA0]/40 rounded-xl focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none transition-all text-sm disabled:bg-[#F4FAFA]"
               />
             </div>
           </div>

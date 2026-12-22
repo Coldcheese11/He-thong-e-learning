@@ -1,4 +1,5 @@
 import { supabase } from '../supabaseClient';
+import { getUserSchoolName, setUserSchoolLocal } from './schoolMeta';
 
 const LOGIN_GUARD_KEY = 'onl_login_guard_v1';
 const SECURITY_POLICY_STORAGE_KEY = 'onl_security_policy_v1';
@@ -171,6 +172,7 @@ export function getStoredAuthUser() {
       name: localStorage.getItem('user_name') || 'Thành viên Onl-Learning',
       email: localStorage.getItem('user_email') || '',
       role: localStorage.getItem('user_role') || 'student',
+      school: localStorage.getItem('user_school') || '',
     };
   } catch {
     return null;
@@ -180,10 +182,17 @@ export function getStoredAuthUser() {
 export function saveAuthSession(userObj) {
   if (!userObj?.id) return;
   const cleanRole = userObj.role || 'student';
+  const cleanSchool = getUserSchoolName(userObj);
   localStorage.setItem('user_id', String(userObj.id));
   localStorage.setItem('user_name', userObj.full_name || userObj.name || 'Thành viên Onl-Learning');
   localStorage.setItem('user_email', userObj.email || '');
   localStorage.setItem('user_role', cleanRole);
+  if (cleanSchool) {
+    localStorage.setItem('user_school', cleanSchool);
+    setUserSchoolLocal(userObj.id, cleanSchool);
+  } else {
+    localStorage.removeItem('user_school');
+  }
   try {
     sessionStorage.removeItem(LEGACY_SUPER_ADMIN_KEY);
   } catch {
@@ -194,6 +203,7 @@ export function saveAuthSession(userObj) {
     name: userObj.full_name || userObj.name || 'Thành viên Onl-Learning',
     email: userObj.email || '',
     role: cleanRole,
+    school: cleanSchool,
     verifiedAt: Date.now(),
   };
   if (typeof window !== 'undefined') {
@@ -208,6 +218,7 @@ export function clearAuthSession() {
     localStorage.removeItem('user_name');
     localStorage.removeItem('user_email');
     localStorage.removeItem('user_role');
+    localStorage.removeItem('user_school');
     sessionStorage.removeItem(LEGACY_SUPER_ADMIN_KEY);
   } catch {
     // ignore
@@ -251,7 +262,7 @@ export async function verifySessionWithDatabase({ allowedRoles = null, force = f
   try {
     const { data, error } = await supabase
       .from('users')
-      .select('id, full_name, email, role, phone_number')
+      .select('*')
       .eq('id', stored.id)
       .maybeSingle();
 
@@ -266,11 +277,13 @@ export async function verifySessionWithDatabase({ allowedRoles = null, force = f
     }
 
     const realRole = data.role || 'student';
+    const realSchool = getUserSchoolName(data);
     const verifiedUser = {
       id: String(data.id),
       name: data.full_name || stored.name,
       email: data.email || '',
       role: realRole,
+      school: realSchool,
       verifiedAt: Date.now(),
     };
     inMemoryVerifiedSession = verifiedUser;
@@ -279,11 +292,14 @@ export async function verifySessionWithDatabase({ allowedRoles = null, force = f
     if (
       stored.role !== realRole ||
       stored.name !== verifiedUser.name ||
-      stored.email !== verifiedUser.email
+      stored.email !== verifiedUser.email ||
+      stored.school !== realSchool
     ) {
       localStorage.setItem('user_role', realRole);
       localStorage.setItem('user_name', verifiedUser.name);
       localStorage.setItem('user_email', verifiedUser.email);
+      if (realSchool) localStorage.setItem('user_school', realSchool);
+      else localStorage.removeItem('user_school');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('onl-auth-updated'));
       }

@@ -21,6 +21,7 @@ import {
   User,
   GraduationCap,
   Timer,
+  School,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import SafeLatex from './SafeLatex';
@@ -87,6 +88,11 @@ export default function Result() {
           guestFallback?.name ||
           'Thí sinh tự do',
         className: stateData.className || guestFallback?.class || '',
+        schoolName:
+          stateData.schoolName ||
+          localStorage.getItem('user_school') ||
+          guestFallback?.school ||
+          '',
         durationSeconds: stateData.durationSeconds ?? null,
         questions: stateData.questions,
         studentAnswers: stateData.studentAnswers || {},
@@ -165,19 +171,25 @@ export default function Result() {
         // Tái tạo chính xác thứ tự câu hỏi & hoán vị đáp án (ABCD + Đúng/Sai) như lúc học sinh làm bài
         normalized = reconstructShuffledQuestions(normalized, savedIds, savedOptionOrders);
 
-        // Lấy họ tên đầy đủ của thí sinh (từ answers_json -> bảng users -> localStorage / guest)
+        // Lấy họ tên & trường đầy đủ của thí sinh (từ answers_json -> bảng users -> localStorage / guest)
         let resolvedName = rawJson?.studentName || '';
-        if (!resolvedName && attempt.student_id && !String(attempt.student_id).startsWith('guest_')) {
+        let resolvedSchool = rawJson?.schoolName || '';
+        if ((!resolvedName || !resolvedSchool) && attempt.student_id && !String(attempt.student_id).startsWith('guest_')) {
           const { data: userRow } = await supabase
             .from('users')
-            .select('full_name')
+            .select('*')
             .eq('id', attempt.student_id)
             .maybeSingle();
-          if (userRow?.full_name) resolvedName = userRow.full_name;
+          if (!resolvedName && userRow?.full_name) resolvedName = userRow.full_name;
+          if (!resolvedSchool && userRow?.school_name) resolvedSchool = userRow.school_name;
         }
         if (!resolvedName) {
           const guestFallback = getGuestFallbackInfo();
           resolvedName = localStorage.getItem('user_name') || guestFallback?.name || 'Thí sinh tự do';
+        }
+        if (!resolvedSchool) {
+          const guestFallback = getGuestFallbackInfo();
+          resolvedSchool = localStorage.getItem('user_school') || guestFallback?.school || '';
         }
 
         setResultBundle({
@@ -186,6 +198,7 @@ export default function Result() {
           attemptStudentId: attempt.student_id || localStorage.getItem('user_id') || null,
           studentName: resolvedName,
           className: rawJson?.className || '',
+          schoolName: resolvedSchool,
           durationSeconds: rawJson?.durationSeconds ?? null,
           questions: normalized,
           studentAnswers: savedAnswers,
@@ -384,6 +397,11 @@ export default function Result() {
                 {resultBundle.className && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E8F8F8] text-[#007575] border border-[#48D1CC]/60 whitespace-nowrap">
                     <GraduationCap size={13} /> Lớp {resultBundle.className}
+                  </span>
+                )}
+                {resultBundle.schoolName && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#E8F8F8] text-[#255456] border border-[#48D1CC]/60 whitespace-nowrap">
+                    <School size={13} className="text-[#008B8B]" /> {resultBundle.schoolName}
                   </span>
                 )}
                 {resultBundle.subjectName && (

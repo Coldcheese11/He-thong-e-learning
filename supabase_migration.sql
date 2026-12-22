@@ -235,3 +235,11 @@ CREATE INDEX IF NOT EXISTS idx_community_comments_post_created
 -- UPDATE public.users
 -- SET role = 'super_admin'
 -- WHERE lower(email) = lower('email_cua_ban@gmail.com');
+
+
+-- ============================================================================
+-- 20. THÊM TRƯỜNG HỌC (school_name) CHO TOÀN BỘ USER & KHÓA HỌC + CHO PHÉP KHÁCH LƯU ĐIỂM
+-- ============================================================================
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS school_name text;
+ALTER TABLE public.courses ADD COLUMN IF NOT EXISTS school_name text;
+ALTER TABLE public.student_attempts ALTER COLUMN student_id DROP NOT NULL;

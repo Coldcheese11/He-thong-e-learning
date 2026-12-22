@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { WifiOff, Wifi, CloudUpload, CheckCircle2, X } from 'lucide-react';
 import { supabase } from '../supabaseClient';
+import { isValidUuid } from '../utils/schoolMeta';
 
 const PENDING_SUBMISSIONS_KEY = 'onl_pending_exam_submissions_v1';
 
@@ -62,15 +63,26 @@ export default function NetworkStatusBanner() {
 
     for (const item of pending) {
       if (!item?.payload) continue;
+      // Chuẩn hóa student_id nếu là bản lưu cũ chứa chuỗi 'guest_...' (không phải UUID)
+      const sanitizedPayload = {
+        ...item.payload,
+        student_id: isValidUuid(item.payload.student_id) ? item.payload.student_id : null,
+      };
       try {
-        const { error } = await supabase.from('student_attempts').insert([item.payload]);
+        const { error } = await supabase.from('student_attempts').insert([sanitizedPayload]);
         if (error) {
-          remaining.push(item);
+          const code = String(error.code || '');
+          const isPermanentDbError =
+            code === '22P02' || code === '23502' || code === '23503' || code === '42703';
+          // Chỉ giữ lại hàng đợi khi thật sự lỗi mạng / máy chủ tạm thời; bỏ qua lỗi schema cố định
+          if (!isPermanentDbError) {
+            remaining.push({ ...item, payload: sanitizedPayload });
+          }
         } else {
           syncedCount += 1;
         }
       } catch {
-        remaining.push(item);
+        remaining.push({ ...item, payload: sanitizedPayload });
       }
     }
 

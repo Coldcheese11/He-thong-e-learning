@@ -18,6 +18,7 @@ import {
   X,
   Send,
   BookOpen,
+  School,
 } from 'lucide-react';
 import {
   formatVietnamDateTime,
@@ -34,9 +35,28 @@ import {
   broadcastLiveExamSubmission,
   formatDurationVN,
 } from '../utils/liveExamMonitor';
+import { isValidUuid } from '../utils/schoolMeta';
 
 const QuizPdfViewer = lazy(() => import('../components/QuizPdfViewer'));
 const PENDING_SUBMISSIONS_KEY = 'onl_pending_exam_submissions_v1';
+
+function isRetryableSubmitError(err) {
+  if (!err) return false;
+  const code = String(err.code || '');
+  // Lỗi kiểu dữ liệu / ràng buộc DB (UUID, NOT NULL, FK, thiếu cột) -> KHÔNG retry
+  if (code === '22P02' || code === '23502' || code === '23503' || code === '42703' || code === '23505') {
+    return false;
+  }
+  const status = Number(err.status || err.statusCode || 0);
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return false;
+  }
+  const msg = String(err.message || err || '').toLowerCase();
+  if (/invalid input syntax|violates|null value in column|foreign key|column .* does not exist/i.test(msg)) {
+    return false;
+  }
+  return true;
+}
 
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -199,6 +219,7 @@ export default function Quiz() {
 
   const loggedInUserId = localStorage.getItem('user_id');
   const loggedInUserName = localStorage.getItem('user_name') || '';
+  const loggedInUserSchool = localStorage.getItem('user_school') || '';
 
   const [guestName, setGuestName] = useState(() => {
     try {
@@ -213,6 +234,15 @@ export default function Quiz() {
     try {
       const g = JSON.parse(sessionStorage.getItem('current_guest') || 'null');
       if (g?.class && g.class !== 'Tự do') return g.class;
+    } catch {
+      // ignore
+    }
+    return '';
+  });
+  const [guestSchool, setGuestSchool] = useState(() => {
+    try {
+      const g = JSON.parse(sessionStorage.getItem('current_guest') || 'null');
+      if (g?.school) return g.school;
     } catch {
       // ignore
     }
@@ -255,13 +285,16 @@ export default function Quiz() {
     setShowSubmitModal(false);
     setShowQuestionNav(false);
     setLoading(true);
-    setSubmittingMessage('Đang chấm điểm và gửi bài thi...');
+    setSubmittingMessage('Đang chấm điểm và lưu bài làm...');
 
     const realUserId = localStorage.getItem('user_id');
     const guestData = JSON.parse(sessionStorage.getItem('current_guest') || 'null');
+    const hasValidDbUserId = isValidUuid(realUserId);
     const studentId = studentIdRef.current || realUserId || (guestData ? guestData.id : `guest_${Date.now()}`);
     const studentName =
       localStorage.getItem('user_name') || guestData?.name || 'Học sinh';
+    const studentSchool =
+      localStorage.getItem('user_school') || guestData?.school || '';
 
     const currentQuestions = questionsRef.current;
     const currentAnswers = answersRef.current;
@@ -281,7 +314,8 @@ export default function Quiz() {
 
     const attemptPayload = {
       exam_id: id,
-      student_id: studentId,
+      // Chỉ gửi UUID thật vào cột student_id; học sinh khách (chưa đăng nhập) gửi null để không dính lỗi UUID Postgres
+      student_id: hasValidDbUserId ? realUserId : null,
       status: 'submitted',
       total_score: graded.score,
       end_time: submittedAtIso,
@@ -293,9 +327,12 @@ export default function Quiz() {
         startedAt: startedAtIso,
         submittedAt: submittedAtIso,
         durationSeconds,
+        isGuest: !hasValidDbUserId,
+        guestId: !hasValidDbUserId ? studentId : null,
         studentName,
         classId: classInfo?.id || null,
         className: classInfo?.name || guestData?.class || 'Tự do',
+        schoolName: studentSchool,
         subjectName: currentExam?.subjects?.name || 'Môn chung',
         examTitle: currentExam?.title || 'Đề kiểm tra',
         grade: currentExam?.grade || '',
@@ -309,19 +346,16 @@ export default function Quiz() {
       },
     };
 
-    // Khi thu bài tự động hàng loạt (hết giờ), rải đều yêu cầu ngẫu nhiên 0-1.8s để tránh 1.000 máy đập DB cùng 1 mili-giây
+    // Khi thu bài tự động hàng loạt (hết giờ), rải đều yêu cầu ngẫu nhiên 0-1.2s để tránh nghẽn đột ngột
     if (isAutoSubmit) {
-      await sleepMs(Math.floor(Math.random() * 1800));
+      await sleepMs(Math.floor(Math.random() * 1200));
     }
 
-    // Tự động thử lại tối đa 4 lần (exponential backoff) nếu máy chủ đang đông người nộp cùng lúc
+    // Chỉ thử lại âm thầm khi thực sự gặp lỗi mạng/máy chủ tạm thời (không lặp khi lỗi schema/khách, không hiện chữ gây hiểu nhầm)
     let savedAttemptId = null;
-    const retryDelays = [600, 1400, 2800];
-    for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const retryDelays = [500, 1200];
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
-        if (attempt > 1) {
-          setSubmittingMessage(`Hệ thống đang đông người nộp, đang tự động thử lại (${attempt}/4)...`);
-        }
         const { data: inserted, error: insertError } = await supabase
           .from('student_attempts')
           .insert([attemptPayload])
@@ -333,11 +367,18 @@ export default function Quiz() {
         if (!insertError) {
           break;
         }
+        if (!isRetryableSubmitError(insertError)) {
+          console.warn('Bỏ qua lưu DB (ràng buộc schema/khách):', insertError.message);
+          break;
+        }
         throw insertError;
       } catch (error) {
-        console.warn(`Lỗi lưu lượt thi lần ${attempt}/4:`, error);
+        if (!isRetryableSubmitError(error)) {
+          console.warn('Bỏ qua retry do lỗi không thể thử lại:', error?.message || error);
+          break;
+        }
         if (attempt <= retryDelays.length) {
-          const jitter = Math.floor(Math.random() * 400);
+          const jitter = Math.floor(Math.random() * 250);
           await sleepMs(retryDelays[attempt - 1] + jitter);
         } else {
           savePendingSubmissionBackup(attemptPayload);
@@ -361,6 +402,7 @@ export default function Quiz() {
       studentName,
       classId: classInfo?.id || null,
       className: classInfo?.name || guestData?.class || '',
+      schoolName: studentSchool,
       subjectName: currentExam?.subjects?.name || 'Môn chung',
       examTitle: currentExam?.title || 'Bài kiểm tra',
       score: graded.score,
@@ -382,9 +424,9 @@ export default function Quiz() {
         recipientId: currentExam.teacher_id,
         type: 'exam_submitted',
         title: `📝 ${studentName} vừa nộp bài: ${currentExam.title || 'Đề kiểm tra'}`,
-        message: `${classInfo?.name ? `Lớp ${classInfo.name} • ` : ''}Môn ${
-          currentExam?.subjects?.name || 'Chung'
-        } • ${graded.score}/10đ • Nộp lúc ${timeStr} (${formatDurationVN(durationSeconds)})`,
+        message: `${classInfo?.name ? `Lớp ${classInfo.name} • ` : ''}${
+          studentSchool ? `Trường ${studentSchool} • ` : ''
+        }Môn ${currentExam?.subjects?.name || 'Chung'} • ${graded.score}/10đ • Nộp lúc ${timeStr} (${formatDurationVN(durationSeconds)})`,
         link: `/admin/scores?examId=${id}&tab=live`,
         actorName: studentName,
       }).catch(() => {});
@@ -400,6 +442,7 @@ export default function Quiz() {
         studentId,
         studentName,
         className: classInfo?.name || guestData?.class || 'Thí sinh tự do',
+        schoolName: studentSchool,
         durationSeconds,
         startedAt: startedAtIso,
         score: graded.score,
@@ -651,6 +694,9 @@ export default function Quiz() {
   const activeDisplayClass = loggedInUserId
     ? detectedClassName
     : guestClass.trim();
+  const activeDisplaySchool = loggedInUserId
+    ? loggedInUserSchool
+    : guestSchool.trim();
 
   const handleStartExamClick = () => {
     if (!loggedInUserId) {
@@ -665,6 +711,7 @@ export default function Quiz() {
         id: prevGuest?.id || `guest_${Date.now()}`,
         name: cleanName,
         class: guestClass.trim() || 'Tự do',
+        school: guestSchool.trim() || '',
         email: prevGuest?.email || 'Không cung cấp',
         isGuest: true,
       };
@@ -813,11 +860,18 @@ export default function Quiz() {
                   <p className="font-black text-[#255456] text-sm sm:text-base truncate">
                     {loggedInUserName || 'Học sinh'}
                   </p>
-                  {detectedClassName && (
-                    <p className="text-xs font-bold text-[#008B8B] flex items-center gap-1 mt-0.5">
-                      <GraduationCap size={13} className="shrink-0" /> Lớp {detectedClassName}
-                    </p>
-                  )}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5">
+                    {detectedClassName && (
+                      <p className="text-xs font-bold text-[#008B8B] flex items-center gap-1">
+                        <GraduationCap size={13} className="shrink-0" /> Lớp {detectedClassName}
+                      </p>
+                    )}
+                    {loggedInUserSchool && (
+                      <p className="text-xs font-bold text-[#367588] flex items-center gap-1">
+                        <School size={13} className="shrink-0" /> {loggedInUserSchool}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -826,7 +880,7 @@ export default function Quiz() {
                   <span className="text-xs font-black uppercase tracking-wider text-[#007575] flex items-center gap-1.5">
                     <User size={14} /> Thông tin thí sinh
                   </span>
-                  <span className="text-[11px] font-semibold text-[#5F9EA0]">Hiện trên bảng điểm</span>
+                  <span className="text-[11px] font-semibold text-[#5F9EA0]">Hiện trên phiếu điểm</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
@@ -837,7 +891,7 @@ export default function Quiz() {
                       if (guestError) setGuestError('');
                     }}
                     placeholder="Họ và tên của bạn *"
-                    className="w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none"
+                    className="sm:col-span-2 w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none"
                   />
                   <input
                     type="text"
@@ -845,6 +899,13 @@ export default function Quiz() {
                     onChange={(e) => setGuestClass(e.target.value)}
                     placeholder="Lớp (VD: 12A1)"
                     className="w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none uppercase"
+                  />
+                  <input
+                    type="text"
+                    value={guestSchool}
+                    onChange={(e) => setGuestSchool(e.target.value)}
+                    placeholder="Trường (VD: THPT Chu Văn An)"
+                    className="w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none"
                   />
                 </div>
                 {guestError && (
@@ -1212,6 +1273,7 @@ export default function Quiz() {
               <p className="text-xs font-semibold text-[#5F9EA0]">
                 Thí sinh: <strong className="text-[#255456]">{activeDisplayName}</strong>
                 {activeDisplayClass ? ` • Lớp ${activeDisplayClass}` : ''}
+                {activeDisplaySchool ? ` • ${activeDisplaySchool}` : ''}
               </p>
             </div>
 

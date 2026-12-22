@@ -26,6 +26,7 @@ import {
   saveSecurityPolicy,
   verifySessionWithDatabase,
 } from '../utils/authSecurity';
+import { getUserSchoolName, setUserSchoolLocal } from '../utils/schoolMeta';
 import {
   fetchAllCoursesMerged,
   upsertCourseRecord,
@@ -99,6 +100,7 @@ export default function SuperAdmin() {
     title: '',
     subject: 'Toán Học',
     grade: 'Khối 12',
+    schoolName: '',
     teacherId: 'gv-1',
     cover: '/images/course-math.jpg',
     price: '590.000đ',
@@ -115,6 +117,7 @@ export default function SuperAdmin() {
     name: '',
     roleTitle: '',
     subject: 'Toán Học',
+    schoolName: '',
     specialty: '',
     experience: '8 năm kinh nghiệm',
     avatar: '/images/teacher-1.jpg',
@@ -127,11 +130,13 @@ export default function SuperAdmin() {
   // 4. Tài khoản Giáo viên & Học sinh (Supabase users + fallback local)
   const [accounts, setAccounts] = useState([]);
   const [accountsSource, setAccountsSource] = useState('supabase');
+  const [accountSearch, setAccountSearch] = useState('');
   const [editingAccountId, setEditingAccountId] = useState(null);
   const [accountForm, setAccountForm] = useState({
     full_name: '',
     email: '',
     phone_number: '',
+    school_name: '',
     role: 'student',
     password_hash: '',
   });
@@ -367,6 +372,7 @@ export default function SuperAdmin() {
       title: '',
       subject: 'Toán Học',
       grade: 'Khối 12',
+      schoolName: '',
       teacherId: teachers[0]?.id || 'gv-1',
       cover: '/images/course-math.jpg',
       price: '590.000đ',
@@ -383,6 +389,7 @@ export default function SuperAdmin() {
       title: c.title,
       subject: c.subject,
       grade: c.grade,
+      schoolName: c.schoolName || '',
       teacherId: c.teacherId,
       cover: c.cover,
       price: c.price,
@@ -504,6 +511,7 @@ export default function SuperAdmin() {
 
     if (accountsSource === 'supabase') {
       try {
+        const cleanSchool = (accountForm.school_name || '').trim();
         const baseAcc = {
           full_name: accountForm.full_name.trim(),
           email: accountForm.email.trim().toLowerCase(),
@@ -512,29 +520,49 @@ export default function SuperAdmin() {
         };
         const rawPass = accountForm.password_hash?.trim();
         const hashedPass = rawPass ? await hashPassword(rawPass) : '';
-        const extAcc = hashedPass ? { ...baseAcc, password_hash: hashedPass } : baseAcc;
+        const extAcc = {
+          ...baseAcc,
+          school_name: cleanSchool || null,
+          ...(hashedPass ? { password_hash: hashedPass } : {}),
+        };
+        const fallbackNoSchool = hashedPass ? { ...baseAcc, password_hash: hashedPass } : baseAcc;
 
         if (editingAccountId) {
           let { error } = await supabase.from('users').update(extAcc).eq('id', editingAccountId);
-          if (error && /password_hash|column/i.test(error.message || '')) {
-            const retry = await supabase.from('users').update(baseAcc).eq('id', editingAccountId);
+          if (error && /school_name|password_hash|column|schema/i.test(error.message || '')) {
+            const retry = await supabase.from('users').update(fallbackNoSchool).eq('id', editingAccountId);
             error = retry.error;
+            if (error && /password_hash|column/i.test(error.message || '')) {
+              const retry2 = await supabase.from('users').update(baseAcc).eq('id', editingAccountId);
+              error = retry2.error;
+            }
           }
           if (error) throw error;
+          setUserSchoolLocal(editingAccountId, cleanSchool);
           setAccounts((prev) =>
-            prev.map((u) => (u.id === editingAccountId ? { ...u, ...baseAcc } : u))
+            prev.map((u) =>
+              u.id === editingAccountId ? { ...u, ...baseAcc, school_name: cleanSchool } : u
+            )
           );
           setEditingAccountId(null);
-          flashBanner('✅ Đã cập nhật tài khoản trên Supabase!');
+          flashBanner('✅ Đã cập nhật tài khoản (kèm Trường học) trên Supabase!');
         } else {
           let { data, error } = await supabase.from('users').insert([extAcc]).select();
-          if (error && /password_hash|column/i.test(error.message || '')) {
-            const retry = await supabase.from('users').insert([baseAcc]).select();
+          if (error && /school_name|password_hash|column|schema/i.test(error.message || '')) {
+            const retry = await supabase.from('users').insert([fallbackNoSchool]).select();
             data = retry.data;
             error = retry.error;
+            if (error && /password_hash|column/i.test(error.message || '')) {
+              const retry2 = await supabase.from('users').insert([baseAcc]).select();
+              data = retry2.data;
+              error = retry2.error;
+            }
           }
           if (error) throw error;
-          if (data?.[0]) setAccounts((prev) => [data[0], ...prev]);
+          if (data?.[0]) {
+            setUserSchoolLocal(data[0].id, cleanSchool);
+            setAccounts((prev) => [{ ...data[0], school_name: data[0].school_name ?? cleanSchool }, ...prev]);
+          }
           flashBanner('✅ Đã tạo tài khoản mới trên Supabase!');
         }
       } catch (err) {
@@ -558,7 +586,14 @@ export default function SuperAdmin() {
       }
     }
 
-    setAccountForm({ full_name: '', email: '', phone_number: '', role: 'student', password_hash: '' });
+    setAccountForm({
+      full_name: '',
+      email: '',
+      phone_number: '',
+      school_name: '',
+      role: 'student',
+      password_hash: '',
+    });
   };
 
   const handleDeleteAccount = async (accId) => {
@@ -985,6 +1020,14 @@ export default function SuperAdmin() {
                 />
               </div>
 
+              <input
+                type="text"
+                placeholder="Trường / Đơn vị tổ chức (bỏ trống để xóa)"
+                value={courseForm.schoolName || ''}
+                onChange={(e) => setCourseForm({ ...courseForm, schoolName: e.target.value })}
+                className="w-full p-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm"
+              />
+
               <textarea
                 rows="3"
                 placeholder="Mô tả chi tiết khóa học..."
@@ -1016,7 +1059,7 @@ export default function SuperAdmin() {
                       <div className="truncate">
                         <p className="font-bold text-sm text-[#255456] truncate">{c.title}</p>
                         <p className="text-xs text-gray-500">
-                          {c.subject} • {c.grade} • {c.teacherName} • ⭐ {c.rating} • {c.price}
+                          {c.subject} • {c.grade}{c.schoolName ? ` • 🏫 ${c.schoolName}` : ''} • {c.teacherName} • ⭐ {c.rating} • {c.price}
                         </p>
                       </div>
                     </div>
@@ -1088,6 +1131,13 @@ export default function SuperAdmin() {
                 </div>
                 <input
                   type="text"
+                  placeholder="Trường / Đơn vị công tác (VD: THPT Chu Văn An)"
+                  value={teacherForm.schoolName || ''}
+                  onChange={(e) => setTeacherForm({ ...teacherForm, schoolName: e.target.value })}
+                  className="w-full p-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm"
+                />
+                <input
+                  type="text"
                   placeholder="Chuyên môn nổi bật"
                   value={teacherForm.specialty}
                   onChange={(e) => setTeacherForm({ ...teacherForm, specialty: e.target.value })}
@@ -1145,7 +1195,9 @@ export default function SuperAdmin() {
                       <img src={t.avatar} alt={t.name} className="w-14 h-14 rounded-2xl object-cover object-top border border-[#48D1CC]" />
                       <div>
                         <h3 className="font-black text-[#255456]">{t.name}</h3>
-                        <p className="text-xs text-[#008B8B] font-bold">{t.subject} • {t.roleTitle}</p>
+                        <p className="text-xs text-[#008B8B] font-bold">
+                          {t.subject} • {t.roleTitle}{t.schoolName ? ` • 🏫 ${t.schoolName}` : ''}
+                        </p>
                         <p className="text-xs text-gray-500">{t.lessons?.length || 0} bài giảng • {t.reviews?.length || 0} bình luận đánh giá</p>
                       </div>
                     </div>
@@ -1157,6 +1209,7 @@ export default function SuperAdmin() {
                             name: t.name,
                             roleTitle: t.roleTitle,
                             subject: t.subject,
+                            schoolName: t.schoolName || '',
                             specialty: t.specialty,
                             experience: t.experience,
                             avatar: t.avatar,
@@ -1270,7 +1323,14 @@ export default function SuperAdmin() {
                     type="button"
                     onClick={() => {
                       setEditingAccountId(null);
-                      setAccountForm({ full_name: '', email: '', phone_number: '', role: 'student', password_hash: '' });
+                      setAccountForm({
+                        full_name: '',
+                        email: '',
+                        phone_number: '',
+                        school_name: '',
+                        role: 'student',
+                        password_hash: '',
+                      });
                     }}
                     className="text-xs font-bold text-red-500"
                   >
@@ -1302,6 +1362,13 @@ export default function SuperAdmin() {
                 onChange={(e) => setAccountForm({ ...accountForm, phone_number: e.target.value })}
                 className="w-full p-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm"
               />
+              <input
+                type="text"
+                placeholder="Trường học / Đơn vị (để trống để xóa)"
+                value={accountForm.school_name || ''}
+                onChange={(e) => setAccountForm({ ...accountForm, school_name: e.target.value })}
+                className="w-full p-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm"
+              />
               <select
                 value={accountForm.role}
                 onChange={(e) => setAccountForm({ ...accountForm, role: e.target.value })}
@@ -1325,11 +1392,20 @@ export default function SuperAdmin() {
             </form>
 
             <div className="lg:col-span-2 bg-white rounded-2xl border border-[#AFEEEE] p-6 shadow-sm overflow-x-auto">
-              <div className="flex items-center justify-between mb-4 border-b border-[#AFEEEE]/60 pb-3">
-                <h2 className="text-lg font-black text-[#255456]">Tài khoản Học sinh & Giáo viên</h2>
-                <span className="text-xs font-bold px-3 py-1 rounded-full bg-[#AFEEEE]/50 text-[#007575]">
-                  Nguồn: {accountsSource === 'supabase' ? 'Supabase Database' : 'Dữ liệu cục bộ'}
-                </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-4 border-b border-[#AFEEEE]/60 pb-3">
+                <div>
+                  <h2 className="text-lg font-black text-[#255456]">Tài khoản Học sinh &amp; Giáo viên</h2>
+                  <span className="text-[11px] font-bold text-[#007575]">
+                    Nguồn: {accountsSource === 'supabase' ? 'Supabase Database' : 'Dữ liệu cục bộ'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={accountSearch}
+                  onChange={(e) => setAccountSearch(e.target.value)}
+                  placeholder="Tìm theo tên, email, trường..."
+                  className="px-3 py-2 border border-[#5F9EA0]/45 rounded-xl text-xs sm:w-56 outline-none focus:border-[#008B8B]"
+                />
               </div>
 
               <table className="w-full text-left text-sm">
@@ -1337,60 +1413,80 @@ export default function SuperAdmin() {
                   <tr>
                     <th className="p-3 font-bold">Họ tên</th>
                     <th className="p-3 font-bold">Email / SĐT</th>
+                    <th className="p-3 font-bold">Trường học</th>
                     <th className="p-3 font-bold">Vai trò</th>
                     <th className="p-3 font-bold text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {accounts.map((acc) => (
-                    <tr key={acc.id} className="border-b border-gray-50 hover:bg-[#F4FAFA]">
-                      <td className="p-3 font-bold text-[#255456]">{acc.full_name}</td>
-                      <td className="p-3 text-xs text-gray-600">
-                        <div>{acc.email || '—'}</div>
-                        <div className="text-gray-400">{acc.phone_number || ''}</div>
-                      </td>
-                      <td className="p-3">
-                        <span
-                          className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                            acc.role === 'super_admin'
-                              ? 'bg-[#255456] text-[#7FFFD4]'
-                              : acc.role === 'teacher'
-                              ? 'bg-[#ADD8E6]/60 text-[#255456]'
-                              : 'bg-[#AFEEEE]/50 text-[#007575]'
-                          }`}
-                        >
-                          {acc.role}
-                        </span>
-                      </td>
-                      <td className="p-3 text-right">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            onClick={() => {
-                              setEditingAccountId(acc.id);
-                              setAccountForm({
-                                full_name: acc.full_name || '',
-                                email: acc.email || '',
-                                phone_number: acc.phone_number || '',
-                                role: acc.role || 'student',
-                                password_hash: '',
-                              });
-                            }}
-                            className="p-1.5 bg-white text-[#008B8B] border border-[#AFEEEE] rounded-lg"
-                            title="Sửa tài khoản"
-                          >
-                            <Edit size={14} />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteAccount(acc.id)}
-                            className="p-1.5 bg-white text-red-500 border border-[#AFEEEE] rounded-lg"
-                            title="Xóa tài khoản"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {accounts
+                    .filter((acc) => {
+                      const kw = accountSearch.trim().toLowerCase();
+                      if (!kw) return true;
+                      const sch = getUserSchoolName(acc).toLowerCase();
+                      return (
+                        (acc.full_name || '').toLowerCase().includes(kw) ||
+                        (acc.email || '').toLowerCase().includes(kw) ||
+                        (acc.phone_number || '').toLowerCase().includes(kw) ||
+                        sch.includes(kw)
+                      );
+                    })
+                    .map((acc) => {
+                      const accSchool = getUserSchoolName(acc);
+                      return (
+                        <tr key={acc.id} className="border-b border-gray-50 hover:bg-[#F4FAFA]">
+                          <td className="p-3 font-bold text-[#255456]">{acc.full_name}</td>
+                          <td className="p-3 text-xs text-gray-600">
+                            <div>{acc.email || '—'}</div>
+                            <div className="text-gray-400">{acc.phone_number || ''}</div>
+                          </td>
+                          <td className="p-3 text-xs font-semibold text-[#007575]">
+                            {accSchool || <span className="text-gray-300 font-normal">Chưa cập nhật</span>}
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                                acc.role === 'super_admin'
+                                  ? 'bg-[#255456] text-[#7FFFD4]'
+                                  : acc.role === 'teacher'
+                                  ? 'bg-[#ADD8E6]/60 text-[#255456]'
+                                  : 'bg-[#AFEEEE]/50 text-[#007575]'
+                              }`}
+                            >
+                              {acc.role}
+                            </span>
+                          </td>
+                          <td className="p-3 text-right">
+                            <div className="inline-flex gap-1.5">
+                              <button
+                                onClick={() => {
+                                  setEditingAccountId(acc.id);
+                                  setAccountForm({
+                                    full_name: acc.full_name || '',
+                                    email: acc.email || '',
+                                    phone_number: acc.phone_number || '',
+                                    school_name: accSchool,
+                                    role: acc.role || 'student',
+                                    password_hash: '',
+                                  });
+                                }}
+                                className="p-1.5 bg-white text-[#008B8B] border border-[#AFEEEE] rounded-lg"
+                                title="Sửa tài khoản"
+                              >
+                                <Edit size={14} />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteAccount(acc.id)}
+                                className="p-1.5 bg-white text-red-500 border border-[#AFEEEE] rounded-lg"
+                                title="Xóa tài khoản"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>

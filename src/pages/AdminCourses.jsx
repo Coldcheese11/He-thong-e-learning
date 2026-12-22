@@ -59,6 +59,7 @@ function createEmptyCourseForm(defaultTeacher) {
     title: '',
     subject: 'Toán Học',
     grade: 'Khối 12',
+    schoolName: localStorage.getItem('user_school') || '',
     teacherId: defaultTeacher?.id || localStorage.getItem('user_id') || 'gv-1',
     teacherName: localStorage.getItem('user_name') || defaultTeacher?.name || 'Giáo viên Onl-Learning',
     teacherAvatar: defaultTeacher?.avatar || '/images/teacher-1.jpg',
@@ -197,6 +198,7 @@ export default function AdminCourses() {
       title: c.title || '',
       subject: c.subject || 'Toán Học',
       grade: c.grade || 'Khối 12',
+      schoolName: c.schoolName || '',
       teacherId: c.teacherId || 'gv-1',
       teacherName: c.teacherName || '',
       teacherAvatar: c.teacherAvatar || '/images/teacher-1.jpg',
@@ -1075,6 +1077,19 @@ export default function AdminCourses() {
 
               <div>
                 <label className="block text-xs font-bold uppercase text-[#367588] mb-1">
+                  Trường học / Đơn vị (Để trống để xóa)
+                </label>
+                <input
+                  type="text"
+                  value={courseForm.schoolName || ''}
+                  onChange={(e) => setCourseForm({ ...courseForm, schoolName: e.target.value })}
+                  placeholder="VD: THPT Chu Văn An"
+                  className="w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm focus:border-[#008B8B] outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-[#367588] mb-1">
                   Giáo viên phụ trách
                 </label>
                 <select
@@ -1225,6 +1240,7 @@ export default function AdminCourses() {
                     <div>
                       <div className="text-[11px] font-bold text-[#008B8B]">
                         {course.subject} • {course.grade}
+                        {course.schoolName ? ` • 🏫 ${course.schoolName}` : ''}
                       </div>
                       <h4 className="font-bold text-sm text-[#255456] line-clamp-2 mt-1">
                         {course.title}

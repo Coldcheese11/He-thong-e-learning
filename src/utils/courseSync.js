@@ -1,5 +1,6 @@
 import { supabase } from '../supabaseClient';
 import { getCourses, saveCourses } from '../data/platformStore';
+import { getCourseSchoolName, setCourseSchoolLocal } from './schoolMeta';
 
 const LOCAL_LESSONS_KEY = 'onl_learning_custom_lessons_v1';
 
@@ -36,6 +37,7 @@ export function mapDbCourseToUi(row) {
     title: row.title || 'Khóa học chưa đặt tên',
     subject: row.subject || 'Toán Học',
     grade: row.grade || 'Khối 12',
+    schoolName: getCourseSchoolName(row),
     teacherId: row.teacher_id || 'gv-1',
     teacherName: row.teacher_name || 'Giáo viên Onl-Learning',
     teacherAvatar: row.teacher_avatar || '/images/teacher-1.jpg',
@@ -192,7 +194,8 @@ export async function fetchLessonsForTeacher(teacherId, teacherName) {
 }
 
 export async function upsertCourseRecord(payload, editingCourse = null) {
-  const dbPayload = {
+  const cleanSchool = String(payload.schoolName || payload.school_name || '').trim();
+  const baseDbPayload = {
     title: payload.title.trim(),
     subject: payload.subject || 'Toán Học',
     grade: payload.grade || 'Khối 12',
@@ -206,24 +209,50 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
     lessons_count: Number(payload.lessonsCount || 0),
     description: payload.description || '',
   };
+  const dbPayloadWithSchool = { ...baseDbPayload, school_name: cleanSchool || null };
 
-  // Thử lưu lên Supabase trước
+  // Thử lưu lên Supabase trước (có fallback nếu cột school_name chưa được thêm bằng SQL)
   try {
     if (editingCourse && editingCourse.source === 'supabase') {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('courses')
-        .update(dbPayload)
+        .update(dbPayloadWithSchool)
         .eq('id', editingCourse.id)
         .select()
         .single();
-      if (!error && data) return { course: mapDbCourseToUi(data), savedToSupabase: true };
+      if (error && /school_name|column|schema/i.test(error.message || '')) {
+        const retry = await supabase
+          .from('courses')
+          .update(baseDbPayload)
+          .eq('id', editingCourse.id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (!error && data) {
+        setCourseSchoolLocal(data.id, cleanSchool);
+        return { course: mapDbCourseToUi({ ...data, school_name: data.school_name ?? cleanSchool }), savedToSupabase: true };
+      }
     } else if (!editingCourse) {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('courses')
-        .insert([dbPayload])
+        .insert([dbPayloadWithSchool])
         .select()
         .single();
-      if (!error && data) return { course: mapDbCourseToUi(data), savedToSupabase: true };
+      if (error && /school_name|column|schema/i.test(error.message || '')) {
+        const retry = await supabase
+          .from('courses')
+          .insert([baseDbPayload])
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (!error && data) {
+        setCourseSchoolLocal(data.id, cleanSchool);
+        return { course: mapDbCourseToUi({ ...data, school_name: data.school_name ?? cleanSchool }), savedToSupabase: true };
+      }
     }
   } catch {
     // Rơi xuống fallback localStorage bên dưới
@@ -232,22 +261,24 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
   // Fallback localStorage nếu bảng courses chưa tạo hoặc đang sửa khóa mẫu cục bộ
   const current = getCourses();
   if (editingCourse) {
+    setCourseSchoolLocal(editingCourse.id, cleanSchool);
     const updated = current.map((c) =>
       String(c.id) === String(editingCourse.id)
         ? {
             ...c,
-            title: dbPayload.title,
-            subject: dbPayload.subject,
-            grade: dbPayload.grade,
-            teacherId: dbPayload.teacher_id,
-            teacherName: dbPayload.teacher_name,
-            teacherAvatar: dbPayload.teacher_avatar,
-            cover: dbPayload.cover_url,
-            price: dbPayload.price,
-            isFree: dbPayload.is_free,
-            duration: dbPayload.duration,
-            lessonsCount: dbPayload.lessons_count,
-            description: dbPayload.description,
+            title: baseDbPayload.title,
+            subject: baseDbPayload.subject,
+            grade: baseDbPayload.grade,
+            schoolName: cleanSchool,
+            teacherId: baseDbPayload.teacher_id,
+            teacherName: baseDbPayload.teacher_name,
+            teacherAvatar: baseDbPayload.teacher_avatar,
+            cover: baseDbPayload.cover_url,
+            price: baseDbPayload.price,
+            isFree: baseDbPayload.is_free,
+            duration: baseDbPayload.duration,
+            lessonsCount: baseDbPayload.lessons_count,
+            description: baseDbPayload.description,
           }
         : c
     );
@@ -257,24 +288,26 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
 
   const localNew = {
     id: `course-custom-${Date.now()}`,
-    title: dbPayload.title,
-    subject: dbPayload.subject,
-    grade: dbPayload.grade,
-    teacherId: dbPayload.teacher_id,
-    teacherName: dbPayload.teacher_name,
-    teacherAvatar: dbPayload.teacher_avatar,
-    cover: dbPayload.cover_url,
-    price: dbPayload.price,
-    isFree: dbPayload.is_free,
-    duration: dbPayload.duration,
-    lessonsCount: dbPayload.lessons_count,
+    title: baseDbPayload.title,
+    subject: baseDbPayload.subject,
+    grade: baseDbPayload.grade,
+    schoolName: cleanSchool,
+    teacherId: baseDbPayload.teacher_id,
+    teacherName: baseDbPayload.teacher_name,
+    teacherAvatar: baseDbPayload.teacher_avatar,
+    cover: baseDbPayload.cover_url,
+    price: baseDbPayload.price,
+    isFree: baseDbPayload.is_free,
+    duration: baseDbPayload.duration,
+    lessonsCount: baseDbPayload.lessons_count,
     rating: 5.0,
     ratingCount: 1,
     studentsCount: 0,
-    description: dbPayload.description,
+    description: baseDbPayload.description,
     chapters: [],
     source: 'local',
   };
+  setCourseSchoolLocal(localNew.id, cleanSchool);
   saveCourses([localNew, ...current]);
   return { course: localNew, savedToSupabase: false };
 }

@@ -740,9 +740,15 @@ export default function AdminScoreBoard() {
 
     const submittedRows = chrono.map((att, idx) => {
       const meta = att.answers_json || {};
-      const sClasses = classesByStudentId.get(String(att.student_id)) || [];
+      const sid = att.student_id ? String(att.student_id) : String(meta.guestId || `guest-att-${att.id}`);
+      const sClasses = att.student_id ? classesByStudentId.get(String(att.student_id)) || [] : [];
       const className =
         sClasses.length > 0 ? sClasses.map((c) => c.name).join(', ') : meta.className || 'Tự do';
+      const schoolName = meta.schoolName || att.users?.school_name || '';
+      const baseContact = att.users?.email || att.users?.phone_number || '';
+      const displayContact = [schoolName ? `Trường: ${schoolName}` : '', baseContact]
+        .filter(Boolean)
+        .join(' • ') || '—';
       const endMs = att.end_time ? new Date(att.end_time).getTime() : null;
       const startMs = meta.startedAt ? new Date(meta.startedAt).getTime() : null;
       const durationSeconds =
@@ -755,9 +761,10 @@ export default function AdminScoreBoard() {
         attemptId: att.id,
         rank: idx + 1,
         deltaMs: firstMs && endMs ? Math.max(0, endMs - firstMs) : 0,
-        studentId: String(att.student_id),
+        studentId: sid,
         studentName: att.users?.full_name || meta.studentName || 'Học sinh ẩn danh',
-        contact: att.users?.email || att.users?.phone_number || '—',
+        contact: displayContact,
+        schoolName,
         className,
         gradeLabel: activeLiveExam.gradeLabel,
         subjectName: activeLiveExam.subjectName,
@@ -816,7 +823,9 @@ export default function AdminScoreBoard() {
     );
     const attemptOrderMap = new Map();
     for (const att of chronoAttempts) {
-      const sid = String(att.student_id);
+      const sid = att.student_id
+        ? String(att.student_id)
+        : String(att.answers_json?.guestId || `guest-att-${att.id}`);
       const count = (attemptsByStudent.get(sid) || 0) + 1;
       attemptsByStudent.set(sid, count);
       attemptOrderMap.set(att.id, count);
@@ -829,24 +838,32 @@ export default function AdminScoreBoard() {
 
       // 1. Mọi lượt đã nộp thuộc lớp/nhóm này (mới nhất lên đầu)
       for (const att of sectionAttempts) {
-        const sid = String(att.student_id);
+        const meta = att.answers_json || {};
+        const sid = att.student_id
+          ? String(att.student_id)
+          : String(meta.guestId || `guest-att-${att.id}`);
         submittedStudentIds.add(sid);
         const submitMs = att.end_time ? new Date(att.end_time).getTime() : null;
         const isLate = Boolean(deadlineMs && submitMs && submitMs > deadlineMs);
         const orderInfo = submissionOrderByAttemptId.get(att.id);
-        const meta = att.answers_json || {};
         const startMs = meta.startedAt ? new Date(meta.startedAt).getTime() : null;
         const durationSeconds =
           meta.durationSeconds ??
           (startMs && submitMs ? Math.max(0, Math.round((submitMs - startMs) / 1000)) : null);
+        const schoolName = meta.schoolName || att.users?.school_name || '';
+        const baseContact = att.users?.email || att.users?.phone_number || '';
+        const displayContact = [schoolName ? `Trường: ${schoolName}` : '', baseContact]
+          .filter(Boolean)
+          .join(' • ') || '—';
         rows.push({
           rowKey: `att-${att.id}`,
           attemptId: att.id,
           attemptObj: att,
           studentId: sid,
           studentName: att.users?.full_name || meta.studentName || 'Học sinh ẩn danh',
-          contact: att.users?.email || att.users?.phone_number || '—',
-          className,
+          contact: displayContact,
+          schoolName,
+          className: className === 'Tự do / Khách ngoài' && meta.className ? meta.className : className,
           subjectName: openedExam.subjectName,
           examTitle: openedExam.examTitle,
           score: Number(att.total_score ?? 0),
