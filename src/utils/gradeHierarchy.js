@@ -122,19 +122,25 @@ export function removeClassMeta(classId) {
 
 /**
  * Chuẩn hóa chuỗi khối / tên lớp về mã khối chuẩn: '10' | '11' | '12' | 'other'
+ * Lưu ý quan trọng: luôn ưu tiên số khối đứng ĐẦU (VD: "12A10" -> '12', "11A10" -> '11', "10A12" -> '10')
+ * để KHÔNG nhầm số thứ tự lớp "10" ở cuối tên lớp 12A10 thành Khối 10!
  */
 export function normalizeGradeId(rawText) {
   const s = String(rawText || '').trim().toLowerCase();
   if (!s) return 'other';
-  if (/(?:^|[^0-9])10(?:[^0-9]|$)/.test(s) || s.includes('khối 10') || s.includes('lop 10') || s.includes('lớp 10')) {
-    return '10';
-  }
-  if (/(?:^|[^0-9])11(?:[^0-9]|$)/.test(s) || s.includes('khối 11') || s.includes('lop 11') || s.includes('lớp 11')) {
-    return '11';
-  }
-  if (/(?:^|[^0-9])12(?:[^0-9]|$)/.test(s) || s.includes('khối 12') || s.includes('lop 12') || s.includes('lớp 12')) {
-    return '12';
-  }
+
+  // 1. Khớp rõ nhãn "khối 10/11/12" hoặc "lớp 10/11/12"
+  const explicitMatch = s.match(/(?:khối|khoi|lớp|lop)\s*(10|11|12)(?![0-9])/);
+  if (explicitMatch) return explicitMatch[1];
+
+  // 2. Khớp tên lớp bắt đầu bằng 10/11/12 (VD: "12A10", "11A10", "10C2", "12 Chuyên Toán")
+  const leadingMatch = s.match(/^(10|11|12)(?:[^0-9]|$)/);
+  if (leadingMatch) return leadingMatch[1];
+
+  // 3. Fallback: lấy con số khối (10/11/12) xuất hiện ĐẦU TIÊN trong chuỗi (VD: "Toán 12A10" -> '12')
+  const firstMatch = s.match(/(?:^|[^0-9])(10|11|12)(?:[^0-9]|$)/);
+  if (firstMatch) return firstMatch[1];
+
   return 'other';
 }
 
