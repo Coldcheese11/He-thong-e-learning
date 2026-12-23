@@ -399,9 +399,9 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
   const { connected, stats: presenceStats } = snapshot;
 
   const panelCard = (
-    <div className="w-72 bg-white/85 backdrop-blur-2xl rounded-2xl shadow-2xl border border-white/80 ring-1 ring-[#48D1CC]/50 overflow-hidden">
-      {/* Header */}
-      <div className="bg-gradient-to-r from-[#255456] via-[#007575] to-[#008B8B] px-4 py-3 text-white flex items-center justify-between">
+    <div className="w-72 ios-liquid-card rounded-2xl overflow-hidden">
+      {/* Header kính mờ iPhone đồng bộ */}
+      <div className="bg-[#006D5B]/55 backdrop-blur-md border-b border-white/25 px-4 py-3 text-white flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="relative flex h-2.5 w-2.5">
             {connected && (
@@ -413,7 +413,9 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
               }`}
             />
           </span>
-          <span className="text-xs font-black uppercase tracking-wider">Đang truy cập</span>
+          <span className="text-xs font-black uppercase tracking-wider drop-shadow-xs">
+            Đang truy cập
+          </span>
         </div>
         <button
           type="button"
@@ -426,22 +428,22 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
         </button>
       </div>
 
-      {/* Nội dung thống kê */}
+      {/* Nội dung thống kê trên nền mờ trong suốt (không nền trắng đục) */}
       <div className="p-4 space-y-3.5">
         <div className="flex items-end justify-between">
           <div>
-            <div className="text-3xl font-black text-[#008B8B] leading-none">
+            <div className="text-3xl font-black text-[#008B8B] leading-none drop-shadow-[0_1px_4px_rgba(255,255,255,0.45)]">
               {presenceStats.total}
             </div>
-            <div className="text-xs text-[#367588] font-semibold mt-1">
+            <div className="text-xs text-[#255456] font-bold mt-1">
               người đang online ngay lúc này
             </div>
           </div>
           <span
-            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full backdrop-blur-md border ${
               connected
-                ? 'bg-[#7FFFD4]/35 text-[#006D5B]'
-                : 'bg-amber-50 text-amber-700 border border-amber-200'
+                ? 'bg-[#7FFFD4]/25 border-[#20B2AA]/40 text-[#006D5B]'
+                : 'bg-amber-400/20 border-amber-400/40 text-amber-800'
             }`}
           >
             {connected ? <Radio size={10} /> : <WifiOff size={10} />}
@@ -449,36 +451,36 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
           </span>
         </div>
 
-        {/* 3 ô phân loại */}
+        {/* 3 ô phân loại dạng kính mờ */}
         <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="bg-[#F4FAFA]/90 border border-[#AFEEEE] rounded-xl py-2 px-1">
+          <div className="bg-white/20 backdrop-blur-md border border-white/40 rounded-xl py-2 px-1">
             <GraduationCap size={14} className="mx-auto text-[#008B8B] mb-0.5" />
             <div className="text-sm font-black text-[#255456]">{presenceStats.students}</div>
-            <div className="text-[10px] font-semibold text-[#5F9EA0]">Học sinh</div>
+            <div className="text-[10px] font-bold text-[#367588]">Học sinh</div>
           </div>
-          <div className="bg-[#F4FAFA]/90 border border-[#AFEEEE] rounded-xl py-2 px-1">
+          <div className="bg-white/20 backdrop-blur-md border border-white/40 rounded-xl py-2 px-1">
             <BookOpen size={14} className="mx-auto text-[#006D5B] mb-0.5" />
             <div className="text-sm font-black text-[#255456]">{presenceStats.teachers}</div>
-            <div className="text-[10px] font-semibold text-[#5F9EA0]">Giáo viên</div>
+            <div className="text-[10px] font-bold text-[#367588]">Giáo viên</div>
           </div>
-          <div className="bg-[#F4FAFA]/90 border border-[#AFEEEE] rounded-xl py-2 px-1">
+          <div className="bg-white/20 backdrop-blur-md border border-white/40 rounded-xl py-2 px-1">
             <Eye size={14} className="mx-auto text-[#367588] mb-0.5" />
             <div className="text-sm font-black text-[#255456]">{presenceStats.guests}</div>
-            <div className="text-[10px] font-semibold text-[#5F9EA0]">Khách</div>
+            <div className="text-[10px] font-bold text-[#367588]">Khách</div>
           </div>
         </div>
 
         {/* Thành viên đang hoạt động (đã đăng nhập) */}
         {presenceStats.members.length > 0 && (
-          <div className="pt-2 border-t border-[#AFEEEE]/60 space-y-1.5">
-            <div className="text-[10px] font-black uppercase tracking-wider text-[#5F9EA0]">
+          <div className="pt-2 border-t border-white/35 space-y-1.5">
+            <div className="text-[10px] font-black uppercase tracking-wider text-[#367588]">
               Thành viên trực tuyến
             </div>
             <div className="space-y-1 max-h-28 overflow-y-auto custom-scrollbar">
               {presenceStats.members.map((m, idx) => (
                 <div
                   key={`${m.name}-${idx}`}
-                  className="flex items-center justify-between gap-2 text-xs bg-[#F4FAFA]/90 px-2.5 py-1 rounded-lg"
+                  className="flex items-center justify-between gap-2 text-xs bg-white/20 backdrop-blur-md border border-white/30 px-2.5 py-1 rounded-lg"
                 >
                   <span className="flex items-center gap-1.5 truncate font-semibold text-[#255456]">
                     <span
@@ -490,7 +492,7 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
                     />
                     <span className="truncate">{m.name}</span>
                   </span>
-                  <span className="text-[10px] text-[#5F9EA0] shrink-0">
+                  <span className="text-[10px] font-bold text-[#367588] shrink-0">
                     {m.role === 'teacher' || m.role === 'super_admin' ? 'GV' : 'HS'}
                   </span>
                 </div>
@@ -502,14 +504,14 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
     </div>
   );
 
-  // CHẾ ĐỘ GHIM TRÊN TOPBAR (KÍNH MỜ IPHONE — KHÔNG BAO GIỜ BỊ SIDEBAR CHE)
+  // CHẾ ĐỘ GHIM TRÊN TOPBAR (KÍNH MỜ TRONG SUỐT IPHONE — KHÔNG MẢNG NỀN TRẮNG)
   if (variant === 'topbar') {
     return (
       <div ref={containerRef} className="relative select-none">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="ios-glass-btn group flex items-center gap-2 text-[#255456] px-3 py-1.5 rounded-xl"
+          className="ios-liquid-pill group flex items-center gap-2 text-[#255456] px-3 py-1.5 rounded-full"
           title="Xem chi tiết số người đang online"
         >
           <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -529,7 +531,7 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
           </span>
           <ChevronDown
             size={14}
-            className={`text-[#5F9EA0] group-hover:text-[#008B8B] transition-transform shrink-0 ${
+            className={`text-[#367588] group-hover:text-[#008B8B] transition-transform shrink-0 ${
               expanded ? 'rotate-180' : ''
             }`}
           />
@@ -543,14 +545,14 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
   }
 
   return (
-    <div className="fixed bottom-4 left-4 z-[90] select-none">
+    <div className="fixed bottom-4 left-4 z-[90] select-none bg-transparent">
       {expanded ? (
         panelCard
       ) : (
         <button
           type="button"
           onClick={() => setExpanded(true)}
-          className="ios-glass-btn group flex items-center gap-2.5 text-[#255456] px-3.5 py-2 rounded-2xl"
+          className="ios-liquid-pill group flex items-center gap-2.5 text-[#255456] px-3.5 py-2 rounded-full"
           title="Xem chi tiết số người đang online"
         >
           <span className="relative flex h-2.5 w-2.5 shrink-0">
@@ -569,7 +571,7 @@ export default function OnlineStatusWidget({ variant = 'floating' }) {
           </span>
           <ChevronUp
             size={14}
-            className="text-[#5F9EA0] group-hover:text-[#008B8B] transition-colors shrink-0"
+            className="text-[#367588] group-hover:text-[#008B8B] transition-colors shrink-0"
           />
         </button>
       )}

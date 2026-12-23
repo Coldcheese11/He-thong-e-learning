@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import SafeLatex from '../pages/SafeLatex';
 import ImageLightboxModal from './ImageLightboxModal';
+import PhotoCollageGrid from './PhotoCollageGrid';
 import { sanitizeExternalUrl, sanitizeMediaUrl } from '../utils/urlSanitizer';
 import {
   fetchStudentClassNames,
@@ -549,37 +550,18 @@ export default function LessonViewerModal({
             </div>
           )}
 
-          {/* 3. HÌNH ẢNH MINH HỌA / BẢNG TÓM TẮT */}
+          {/* 3. HÌNH ẢNH MINH HỌA / BẢNG TÓM TẮT (BỐ CỤC GHÉP ẢNH NGHỆ THUẬT) */}
           {images.length > 0 && (
             <div className="bg-white rounded-2xl border border-[#AFEEEE]/80 p-5 space-y-3 shadow-sm">
               <h4 className="text-sm font-black text-[#255456] flex items-center gap-2">
                 <ImageIcon size={17} className="text-[#008B8B]" /> Hình ảnh minh họa & Sơ đồ ({images.length})
               </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {images.map((imgUrl, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() =>
-                      setLightboxState({
-                        images: images.map((url, i) => ({ url, name: `Hình minh họa ${i + 1}` })),
-                        index: idx,
-                      })
-                    }
-                    className="group relative rounded-xl overflow-hidden border border-[#AFEEEE] bg-[#F4FAFA] text-left"
-                  >
-                    <img
-                      src={imgUrl}
-                      alt={`Hình minh họa ${idx + 1}`}
-                      loading="lazy"
-                      className="w-full h-56 object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <span className="absolute bottom-2 right-2 bg-black/60 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <ZoomIn size={12} /> Phóng to
-                    </span>
-                  </button>
-                ))}
-              </div>
+              <PhotoCollageGrid
+                images={images.map((url, idx) => ({ url, name: `Hình minh họa ${idx + 1}` }))}
+                onImageClick={(idx, list) =>
+                  setLightboxState({ images: list, index: idx })
+                }
+              />
             </div>
           )}
 

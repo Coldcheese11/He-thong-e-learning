@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import ImageLightboxModal from '../components/ImageLightboxModal';
+import PhotoCollageGrid from '../components/PhotoCollageGrid';
 import {
   Heart,
   MessageSquare,
@@ -31,7 +32,7 @@ import { supabase } from '../supabaseClient';
 import { formatVietnamDateTime } from '../utils/examGrading';
 import { createNotification, createNotificationsBulk } from '../utils/notifications';
 import { getStoredAuthUser } from '../utils/authSecurity';
-import { sanitizeExternalUrl, sanitizeMediaUrl } from '../utils/urlSanitizer';
+import { sanitizeExternalUrl } from '../utils/urlSanitizer';
 import { isValidUuid } from '../utils/schoolMeta';
 
 const TOPICS = [
@@ -898,41 +899,27 @@ export default function Community() {
                 className="w-full p-4 bg-[#F4FAFA] rounded-2xl border border-[#AFEEEE]/80 focus:border-[#008B8B] focus:ring-2 focus:ring-[#AFEEEE] outline-none text-sm resize-none"
               />
 
-              {/* Preview ảnh / file đã chọn */}
-              {pendingFiles.length > 0 && (
-                <div className="space-y-2.5 bg-[#F4FAFA] p-3 rounded-2xl border border-[#AFEEEE]">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {pendingFiles
-                      .filter((f) => f.previewUrl)
-                      .map((img, idx, arr) => (
-                        <div
-                          key={img.id}
-                          className="relative group rounded-xl overflow-hidden border border-[#AFEEEE] h-24 bg-white"
-                        >
-                          <img
-                            src={img.previewUrl}
-                            alt={img.name}
-                            onClick={() =>
-                              setLightboxState({
-                                images: arr.map((item) => ({ url: item.previewUrl, name: item.name })),
-                                index: idx,
-                              })
-                            }
-                            className="w-full h-full object-cover cursor-zoom-in"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => removePendingFile(img.id)}
-                            className="absolute top-1 right-1 bg-black/70 text-white p-1 rounded-full hover:bg-red-500"
-                          >
-                            <X size={12} />
-                          </button>
-                        </div>
-                      ))}
-                  </div>
-                  {pendingFiles
-                    .filter((f) => !f.previewUrl)
-                    .map((fileItem) => (
+              {/* Preview ảnh / file đã chọn — xem trước ngay bố cục ghép ảnh nghệ thuật */}
+              {pendingFiles.length > 0 && (() => {
+                const pendingImgs = pendingFiles.filter((f) => f.previewUrl);
+                const pendingDocs = pendingFiles.filter((f) => !f.previewUrl);
+                return (
+                  <div className="space-y-2.5 bg-[#F4FAFA]/80 p-3 rounded-2xl border border-[#AFEEEE]">
+                    {pendingImgs.length > 0 && (
+                      <PhotoCollageGrid
+                        compact
+                        images={pendingImgs.map((img) => ({
+                          id: img.id,
+                          url: img.previewUrl,
+                          name: img.name,
+                        }))}
+                        onImageClick={(idx, list) =>
+                          setLightboxState({ images: list, index: idx })
+                        }
+                        onRemove={(id) => removePendingFile(id)}
+                      />
+                    )}
+                    {pendingDocs.map((fileItem) => (
                       <div
                         key={fileItem.id}
                         className="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-[#AFEEEE] text-xs"
@@ -951,8 +938,9 @@ export default function Community() {
                         </button>
                       </div>
                     ))}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100">
                 <div className="flex items-center gap-2">
@@ -1093,46 +1081,15 @@ export default function Community() {
                       </div>
                     )}
 
-                    {/* Lưới ảnh đính kèm */}
+                    {/* Bố cục ghép ảnh nghệ thuật (không khoảng trống đen, không ô khuyết) */}
                     {images.length > 0 && (
-                      <div
-                        className={`px-5 pb-4 grid gap-2 ${
-                          images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-                        }`}
-                      >
-                        {images.map((img, i) => (
-                          <button
-                            key={img.id || i}
-                            type="button"
-                            onClick={() =>
-                              setLightboxState({
-                                images: images.map((item, idx) => ({
-                                  url: sanitizeMediaUrl(item.url),
-                                  name: item.name || `Ảnh ${idx + 1}`,
-                                })),
-                                index: i,
-                              })
-                            }
-                            className={`group relative rounded-2xl overflow-hidden border border-[#AFEEEE]/70 bg-[#F4FAFA] flex items-center justify-center cursor-zoom-in ${
-                              images.length === 1 ? 'max-h-[460px]' : 'aspect-[4/3]'
-                            }`}
-                          >
-                            <img
-                              src={sanitizeMediaUrl(img.url)}
-                              alt={img.name || `Ảnh ${i + 1}`}
-                              loading="lazy"
-                              decoding="async"
-                              className={`w-full ${
-                                images.length === 1
-                                  ? 'max-h-[460px] object-contain bg-[#F4FAFA]'
-                                  : 'h-full object-cover'
-                              } group-hover:scale-[1.02] transition-transform duration-200`}
-                            />
-                            <span className="pointer-events-none absolute bottom-2.5 right-2.5 bg-black/60 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity">
-                              Xem ảnh
-                            </span>
-                          </button>
-                        ))}
+                      <div className="px-5 pb-4">
+                        <PhotoCollageGrid
+                          images={images}
+                          onImageClick={(idx, list) =>
+                            setLightboxState({ images: list, index: idx })
+                          }
+                        />
                       </div>
                     )}
 
