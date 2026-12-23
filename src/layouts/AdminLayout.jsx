@@ -19,12 +19,14 @@ import {
   BellRing,
   BellOff,
   Radio,
+  Wrench,
 } from 'lucide-react';
 import BrandLogo from '../components/BrandLogo';
 import NotificationBell from '../components/NotificationBell';
 import OnlineStatusWidget from '../components/OnlineStatusWidget';
 import SiteFooter from '../components/SiteFooter';
 import LiveExamMonitorToast from '../components/LiveExamMonitorToast';
+import IosPageTransition from '../components/IosPageTransition';
 import { verifySessionWithDatabase } from '../utils/authSecurity';
 import {
   getDesktopNotificationPermission,
@@ -42,6 +44,7 @@ const MENU_ITEMS = [
   { path: '/admin/exams', icon: FileText, label: 'Danh sách Đề thi' },
   { path: '/admin/library', icon: Database, label: 'Thư Viện Câu Hỏi' },
   { path: '/admin/classes', icon: Users, label: 'Lớp & Học Viên' },
+  { path: '/admin/tools', icon: Wrench, label: 'Công cụ File & Video' },
 ];
 
 const AdminLayout = () => {
@@ -421,7 +424,9 @@ const AdminLayout = () => {
               className="absolute inset-0 ios-glass-panel rounded-3xl pointer-events-none"
             />
             <div className="relative p-4 sm:p-6 md:p-7 flex-1">
-              <Outlet />
+              <IosPageTransition scrollTopOnNavigate={false}>
+                <Outlet />
+              </IosPageTransition>
             </div>
           </div>
 

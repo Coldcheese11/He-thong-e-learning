@@ -243,3 +243,66 @@ CREATE INDEX IF NOT EXISTS idx_community_comments_post_created
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS school_name text;
 ALTER TABLE public.courses ADD COLUMN IF NOT EXISTS school_name text;
 ALTER TABLE public.student_attempts ALTER COLUMN student_id DROP NOT NULL;
+
+
+-- ============================================================================
+-- 21. PHÂN LỚP CỤ THỂ CHO KHÓA HỌC / BÀI GIẢNG & THEO DÕI TIẾN ĐỘ HỌC TẬP (20 PHÚT + VIDEO)
+-- ============================================================================
+ALTER TABLE public.courses ADD COLUMN IF NOT EXISTS target_classes jsonb DEFAULT '[]'::jsonb;
+ALTER TABLE public.course_lessons ADD COLUMN IF NOT EXISTS target_classes jsonb DEFAULT '[]'::jsonb;
+ALTER TABLE public.course_lessons ADD COLUMN IF NOT EXISTS required_minutes integer DEFAULT 20;
+
+CREATE TABLE IF NOT EXISTS public.course_lesson_progress (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  student_id text NOT NULL,
+  student_name text NOT NULL DEFAULT 'Học sinh',
+  student_class text DEFAULT '',
+  student_school text DEFAULT '',
+  course_id text NOT NULL,
+  lesson_id text NOT NULL,
+  watched_seconds integer NOT NULL DEFAULT 0,
+  required_seconds integer NOT NULL DEFAULT 1200,
+  has_video boolean NOT NULL DEFAULT false,
+  video_watched_seconds integer NOT NULL DEFAULT 0,
+  video_duration_seconds integer NOT NULL DEFAULT 0,
+  video_percent integer NOT NULL DEFAULT 0,
+  video_completed boolean NOT NULL DEFAULT false,
+  progress_percent integer NOT NULL DEFAULT 0,
+  is_completed boolean NOT NULL DEFAULT false,
+  last_accessed_at timestamptz DEFAULT now(),
+  completed_at timestamptz,
+  updated_at timestamptz DEFAULT now(),
+  UNIQUE (student_id, lesson_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_course_lesson_progress_course
+  ON public.course_lesson_progress (course_id, student_class, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_course_lesson_progress_student
+  ON public.course_lesson_progress (student_id, course_id);
+
+ALTER TABLE public.course_lesson_progress DISABLE ROW LEVEL SECURITY;
+
+
+-- ============================================================================
+-- 22. ĐÁNH GIÁ, NHẬN XÉT, BÌNH LUẬN @TAG VÀ LƯỢT THÍCH CHO TỪNG KHÓA HỌC
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.course_reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  course_id text NOT NULL,
+  parent_id text,
+  user_id text,
+  author_name text NOT NULL,
+  author_role text DEFAULT 'student',
+  rating integer DEFAULT 5,
+  content text NOT NULL,
+  tagged_users jsonb DEFAULT '[]'::jsonb,
+  likes integer DEFAULT 0,
+  liked_by jsonb DEFAULT '[]'::jsonb,
+  created_at timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_course_reviews_course_created
+  ON public.course_reviews (course_id, created_at DESC);
+
+ALTER TABLE public.course_reviews DISABLE ROW LEVEL SECURITY;

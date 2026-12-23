@@ -23,16 +23,7 @@ import { getTeachers, saveTeachers, subscribePlatformStore } from '../data/platf
 import { fetchAllCoursesMerged, fetchLessonsForTeacher } from '../utils/courseSync';
 import { formatVietnamDateTime } from '../utils/examGrading';
 import LessonViewerModal from '../components/LessonViewerModal';
-
-function readAuthUser() {
-  const id = localStorage.getItem('user_id');
-  if (!id) return null;
-  return {
-    id,
-    name: localStorage.getItem('user_name') || 'Thành viên Onl-Learning',
-    role: localStorage.getItem('user_role') || 'student',
-  };
-}
+import { getStoredAuthUser } from '../utils/authSecurity';
 
 function makeLocalReviewId() {
   return `rev-${Date.now()}`;
@@ -48,7 +39,7 @@ export default function TeacherDetail() {
   const [activeLesson, setActiveLesson] = useState(null);
 
   // Tự động lấy đúng tài khoản đang đăng nhập khi gửi đánh giá
-  const [authUser, setAuthUser] = useState(() => readAuthUser());
+  const [authUser, setAuthUser] = useState(() => getStoredAuthUser());
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewContent, setReviewContent] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
@@ -98,7 +89,7 @@ export default function TeacherDetail() {
 
     loadAllForTeacher();
     const unsub = subscribePlatformStore(loadAllForTeacher);
-    const onAuth = () => setAuthUser(readAuthUser());
+    const onAuth = () => setAuthUser(getStoredAuthUser());
     window.addEventListener('onl-auth-updated', onAuth);
     window.addEventListener('storage', onAuth);
     return () => {

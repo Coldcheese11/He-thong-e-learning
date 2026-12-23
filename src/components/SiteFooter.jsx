@@ -1,9 +1,25 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Phone, Mail, MapPin, Clock } from 'lucide-react';
 import BrandLogo from './BrandLogo';
+import { getStoredAuthUser } from '../utils/authSecurity';
 
 export default function SiteFooter({ compact = false }) {
+  const [authUser, setAuthUser] = useState(() => getStoredAuthUser());
+
+  useEffect(() => {
+    const sync = () => setAuthUser(getStoredAuthUser());
+    window.addEventListener('onl-auth-updated', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('onl-auth-updated', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const isTeacherOrAdmin = authUser?.role === 'teacher' || authUser?.role === 'super_admin';
+  const isSuperAdmin = authUser?.role === 'super_admin';
+
   return (
     <footer
       className={`bg-gradient-to-br from-[#255456] via-[#007575] to-[#006D5B] text-white border-t border-[#48D1CC]/30 relative overflow-hidden ${
@@ -112,16 +128,21 @@ export default function SiteFooter({ compact = false }) {
               Tài khoản & Tiện ích
             </h4>
             <ul className="space-y-2.5 text-sm text-[#AFEEEE]">
-              <li><Link to="/profile" className="hover:text-white transition-colors">Thông tin tài khoản</Link></li>
-              {(localStorage.getItem('user_role') === 'teacher' ||
-                localStorage.getItem('user_role') === 'super_admin') && (
+              <li>
+                <Link to={authUser ? '/profile' : '/auth'} className="hover:text-white transition-colors">
+                  {authUser ? 'Thông tin tài khoản' : 'Đăng nhập / Đăng ký'}
+                </Link>
+              </li>
+              <li><Link to="/exams" className="hover:text-white transition-colors">Luyện đề &amp; Xem điểm</Link></li>
+              <li><Link to="/my-classes" className="hover:text-white transition-colors">Lớp học của tôi</Link></li>
+              {isTeacherOrAdmin && (
                 <>
                   <li><Link to="/admin" className="hover:text-white transition-colors">Cổng Giáo viên</Link></li>
-                  <li><Link to="/admin/smart-upload" className="hover:text-white transition-colors">Tải & Soạn đề thông minh</Link></li>
+                  <li><Link to="/admin/smart-upload" className="hover:text-white transition-colors">Tải &amp; Soạn đề thông minh</Link></li>
                   <li><Link to="/admin/library" className="hover:text-white transition-colors">Ngân hàng câu hỏi</Link></li>
                 </>
               )}
-              {localStorage.getItem('user_role') === 'super_admin' && (
+              {isSuperAdmin && (
                 <li><Link to="/super-admin" className="hover:text-white transition-colors font-bold text-[#7FFFD4]">Bảng điều khiển Quản trị</Link></li>
               )}
             </ul>

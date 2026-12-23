@@ -19,6 +19,9 @@ import {
   HardDrive,
   Folder,
   FolderOpen,
+  BarChart3,
+  Target,
+  Clock,
 } from 'lucide-react';
 import {
   COURSE_CATEGORIES,
@@ -26,6 +29,7 @@ import {
   getTeachers,
 } from '../data/platformStore';
 import {
+  CLASSES_UPDATED_EVENT,
   GRADE_BUCKETS,
   normalizeGradeId,
 } from '../utils/gradeHierarchy';
@@ -38,7 +42,16 @@ import {
   deleteLessonRecord,
   uploadMediaFile,
 } from '../utils/courseSync';
+import {
+  DEFAULT_LESSON_MINUTES,
+  fetchCreatedClassesList,
+  formatTargetScopeLabel,
+  getLessonRequiredMinutes,
+  matchTargetScope,
+} from '../utils/courseClassTarget';
 import LessonViewerModal from '../components/LessonViewerModal';
+import ClassTargetSelector from '../components/ClassTargetSelector';
+import TeacherCourseProgressPanel from '../components/TeacherCourseProgressPanel';
 import { notifyStudentsForNewContent } from '../utils/notifications';
 
 const SUBJECT_OPTIONS = COURSE_CATEGORIES.filter((c) => c.id !== 'all');
@@ -59,6 +72,7 @@ function createEmptyCourseForm(defaultTeacher) {
     title: '',
     subject: 'Toán Học',
     grade: 'Khối 12',
+    targetClasses: [],
     schoolName: localStorage.getItem('user_school') || '',
     teacherId: defaultTeacher?.id || localStorage.getItem('user_id') || 'gv-1',
     teacherName: localStorage.getItem('user_name') || defaultTeacher?.name || 'Giáo viên Onl-Learning',
@@ -80,7 +94,9 @@ function createEmptyLessonForm(defaultTeacher, defaultCourseId = '') {
     title: '',
     summary: '',
     content: '',
-    duration: '45 phút',
+    duration: `${DEFAULT_LESSON_MINUTES} phút`,
+    required_minutes: DEFAULT_LESSON_MINUTES,
+    target_classes: [],
     level: 'Cơ bản → 8+',
     lesson_order: 1,
     video_url: '',
@@ -94,9 +110,10 @@ export default function AdminCourses() {
   const teachers = getTeachers();
   const defaultTeacher = teachers[0];
 
-  const [activeTab, setActiveTab] = useState('lessons'); // 'courses' | 'lessons'
+  const [activeTab, setActiveTab] = useState('lessons'); // 'lessons' | 'courses' | 'progress'
   const [courses, setCourses] = useState([]);
   const [lessons, setLessons] = useState([]);
+  const [createdClasses, setCreatedClasses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -113,6 +130,7 @@ export default function AdminCourses() {
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
   const [selectedGradeFolder, setSelectedGradeFolder] = useState('all'); // 'all' | '10' | '11' | '12' | 'other'
+  const [selectedClassFilter, setSelectedClassFilter] = useState('all');
   const [filterCourseId, setFilterCourseId] = useState('all');
 
   // Modal xem trước bài giảng (giống hệt học sinh xem)
@@ -120,17 +138,25 @@ export default function AdminCourses() {
 
   const loadAll = async () => {
     setLoading(true);
-    const [courseRes, lessonRes] = await Promise.all([
+    const [courseRes, lessonRes, classesList] = await Promise.all([
       fetchAllCoursesMerged(),
       fetchAllLessons(),
+      fetchCreatedClassesList(),
     ]);
     setCourses(courseRes.courses);
     setLessons(lessonRes.lessons);
+    setCreatedClasses(classesList);
     setLoading(false);
   };
 
   useEffect(() => {
     loadAll();
+    const onClassesChanged = async () => {
+      const classesList = await fetchCreatedClassesList();
+      setCreatedClasses(classesList);
+    };
+    window.addEventListener(CLASSES_UPDATED_EVENT, onClassesChanged);
+    return () => window.removeEventListener(CLASSES_UPDATED_EVENT, onClassesChanged);
   }, []);
 
   const flashBanner = (msg) => {
@@ -198,6 +224,7 @@ export default function AdminCourses() {
       title: c.title || '',
       subject: c.subject || 'Toán Học',
       grade: c.grade || 'Khối 12',
+      targetClasses: Array.isArray(c.targetClasses) ? c.targetClasses : [],
       schoolName: c.schoolName || '',
       teacherId: c.teacherId || 'gv-1',
       teacherName: c.teacherName || '',
@@ -360,6 +387,7 @@ export default function AdminCourses() {
   };
 
   const handleEditLesson = (lesson) => {
+    const reqMin = getLessonRequiredMinutes(lesson);
     setEditingLesson(lesson);
     setLessonForm({
       course_id: lesson.course_id || '',
@@ -368,7 +396,9 @@ export default function AdminCourses() {
       title: lesson.title || '',
       summary: lesson.summary || '',
       content: lesson.content || '',
-      duration: lesson.duration || '45 phút',
+      duration: lesson.duration || `${reqMin} phút`,
+      required_minutes: reqMin,
+      target_classes: Array.isArray(lesson.targetClasses) ? lesson.targetClasses : [],
       level: lesson.level || 'Cơ bản',
       lesson_order: lesson.lesson_order || 1,
       video_url: lesson.video_url || '',
@@ -397,9 +427,16 @@ export default function AdminCourses() {
   }, [courses]);
 
   const filteredCourses = useMemo(() => {
-    if (selectedGradeFolder === 'all') return courses;
-    return courses.filter((c) => normalizeGradeId(c.grade || c.title) === selectedGradeFolder);
-  }, [courses, selectedGradeFolder]);
+    return courses.filter((c) => {
+      if (selectedGradeFolder !== 'all' && normalizeGradeId(c.grade || c.title) !== selectedGradeFolder) {
+        return false;
+      }
+      if (selectedClassFilter !== 'all') {
+        return matchTargetScope(c.grade, c.targetClasses, [selectedClassFilter]).matched;
+      }
+      return true;
+    });
+  }, [courses, selectedGradeFolder, selectedClassFilter]);
 
   const allowedCourseIdsByGrade = useMemo(
     () => new Set(filteredCourses.map((c) => String(c.id))),
@@ -411,11 +448,30 @@ export default function AdminCourses() {
       if (l.course_id && !allowedCourseIdsByGrade.has(String(l.course_id))) return false;
       if (!l.course_id && normalizeGradeId(l.title) !== selectedGradeFolder) return false;
     }
+    if (selectedClassFilter !== 'all') {
+      const parentCourse = courses.find((c) => String(c.id) === String(l.course_id));
+      const effectiveTargets =
+        l.targetClasses?.length > 0 ? l.targetClasses : parentCourse?.targetClasses || [];
+      const effectiveGrade = parentCourse?.grade || l.title;
+      if (!matchTargetScope(effectiveGrade, effectiveTargets, [selectedClassFilter]).matched) {
+        return false;
+      }
+    }
     if (filterCourseId !== 'all' && String(l.course_id || '') !== String(filterCourseId)) {
       return false;
     }
     return true;
   });
+
+  const selectedCourseForLessonForm = useMemo(
+    () => courses.find((c) => String(c.id) === String(lessonForm.course_id)) || null,
+    [courses, lessonForm.course_id]
+  );
+
+  const visibleCreatedClassesInGrade = useMemo(() => {
+    if (selectedGradeFolder === 'all') return createdClasses;
+    return createdClasses.filter((c) => c.gradeId === selectedGradeFolder);
+  }, [createdClasses, selectedGradeFolder]);
 
   const courseNameById = (cid) => {
     if (!cid) return 'Bài giảng tự do (Trang Giáo viên)';
@@ -436,7 +492,7 @@ export default function AdminCourses() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 bg-[#F4FAFA] p-1.5 rounded-2xl border border-[#AFEEEE] self-start">
+        <div className="flex flex-wrap items-center gap-2 bg-[#F4FAFA] p-1.5 rounded-2xl border border-[#AFEEEE] self-start">
           <button
             onClick={() => setActiveTab('lessons')}
             className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${
@@ -456,6 +512,16 @@ export default function AdminCourses() {
             }`}
           >
             <BookOpen size={16} /> Khóa Học ({courses.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('progress')}
+            className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${
+              activeTab === 'progress'
+                ? 'bg-[#008B8B] text-white shadow-sm'
+                : 'text-[#367588] hover:text-[#255456]'
+            }`}
+          >
+            <BarChart3 size={16} /> Tiến Độ Học Sinh theo Lớp
           </button>
         </div>
       </div>
@@ -477,6 +543,7 @@ export default function AdminCourses() {
             type="button"
             onClick={() => {
               setSelectedGradeFolder('all');
+              setSelectedClassFilter('all');
               setFilterCourseId('all');
             }}
             className={`px-3 py-2.5 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-2 ${
@@ -498,6 +565,7 @@ export default function AdminCourses() {
                 type="button"
                 onClick={() => {
                   setSelectedGradeFolder(g.id);
+                  setSelectedClassFilter('all');
                   setFilterCourseId('all');
                 }}
                 className={`px-3 py-2.5 rounded-xl border-2 text-left transition-all flex items-center justify-between gap-2 ${
@@ -521,7 +589,53 @@ export default function AdminCourses() {
             );
           })}
         </div>
+
+        {/* Lọc nhanh theo lớp đã tạo (khi ở tab Bài giảng / Khóa học) */}
+        {activeTab !== 'progress' && visibleCreatedClassesInGrade.length > 0 && (
+          <div className="pt-2 border-t border-[#AFEEEE]/50 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-[#5F9EA0] mr-1 inline-flex items-center gap-1">
+              <Target size={12} /> Lọc nhanh theo lớp đã tạo:
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedClassFilter('all')}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                selectedClassFilter === 'all'
+                  ? 'bg-[#008B8B] text-white border-[#008B8B]'
+                  : 'bg-[#F4FAFA] text-[#367588] border-[#AFEEEE] hover:border-[#008B8B]'
+              }`}
+            >
+              Tất cả lớp
+            </button>
+            {visibleCreatedClassesInGrade.map((cls) => (
+              <button
+                key={cls.id}
+                type="button"
+                onClick={() => setSelectedClassFilter(cls.name)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                  selectedClassFilter === cls.name
+                    ? 'bg-[#008B8B] text-white border-[#008B8B]'
+                    : 'bg-white text-[#255456] border-[#AFEEEE] hover:bg-[#F4FAFA]'
+                }`}
+              >
+                {cls.name}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      {/* ================================================================= */}
+      {/* TAB 3: THEO DÕI TIẾN ĐỘ HỌC SINH THEO TỪNG LỚP                    */}
+      {/* ================================================================= */}
+      {activeTab === 'progress' && (
+        <TeacherCourseProgressPanel
+          courses={courses}
+          lessons={lessons}
+          createdClasses={createdClasses}
+          selectedGradeFolder={selectedGradeFolder}
+        />
+      )}
 
       {/* ================================================================= */}
       {/* TAB 1: QUẢN LÝ BÀI GIẢNG ĐA PHƯƠNG TIỆN                            */}
@@ -616,14 +730,23 @@ export default function AdminCourses() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase text-[#367588] mb-1">
-                    Thời lượng
+                    Thời lượng chuẩn (phút)
                   </label>
                   <input
-                    type="text"
-                    value={lessonForm.duration}
-                    onChange={(e) => setLessonForm({ ...lessonForm, duration: e.target.value })}
-                    placeholder="45 phút"
-                    className="w-full px-3 py-2.5 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm outline-none"
+                    type="number"
+                    min="1"
+                    max="300"
+                    value={lessonForm.required_minutes ?? DEFAULT_LESSON_MINUTES}
+                    onChange={(e) => {
+                      const mins = Math.max(1, Number(e.target.value) || DEFAULT_LESSON_MINUTES);
+                      setLessonForm({
+                        ...lessonForm,
+                        required_minutes: mins,
+                        duration: `${mins} phút`,
+                      });
+                    }}
+                    placeholder="20"
+                    className="w-full px-3 py-2.5 bg-white border border-[#5F9EA0]/40 rounded-xl text-sm font-bold text-[#007575] outline-none focus:border-[#008B8B]"
                   />
                 </div>
                 <div>
@@ -655,6 +778,17 @@ export default function AdminCourses() {
                 />
               </div>
             </div>
+
+            {/* CHỌN LỚP CỤ THỂ HOẶC ĐĂNG CHO TOÀN KHỐI */}
+            <ClassTargetSelector
+              grade={selectedCourseForLessonForm?.grade || 'Khối 12'}
+              value={lessonForm.target_classes || []}
+              onChange={(next) => setLessonForm({ ...lessonForm, target_classes: next })}
+              createdClasses={createdClasses}
+              label="Chọn Lớp được giao Bài giảng này (hoặc đăng cho Toàn khối)"
+              wholeGradeHelper="Để mặc định Toàn khối (kế thừa từ khóa học) hoặc bấm 'Chọn lớp cụ thể' để giao đích danh lớp 12A1, 12A2..."
+              compact
+            />
 
             {/* TÓM TẮT & NỘI DUNG */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -933,6 +1067,14 @@ export default function AdminCourses() {
                       )}
 
                       <div className="flex flex-wrap gap-2 text-[11px] font-bold text-[#367588] pt-1">
+                        <span className="bg-[#F4FAFA] border border-[#AFEEEE] px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                          <Clock size={11} /> {getLessonRequiredMinutes(lesson)} phút
+                        </span>
+                        {lesson.targetClasses?.length > 0 && (
+                          <span className="bg-[#E8F8F8] border border-[#48D1CC] text-[#006D5B] px-2 py-0.5 rounded-md">
+                            🎯 {formatTargetScopeLabel('', lesson.targetClasses)}
+                          </span>
+                        )}
                         {lesson.video_url && (
                           <span className="bg-[#F4FAFA] border border-[#AFEEEE] px-2 py-0.5 rounded-md">
                             🎬 Có Video
@@ -1139,6 +1281,16 @@ export default function AdminCourses() {
               </div>
             </div>
 
+            {/* CHỌN LỚP CỤ THỂ HOẶC ĐĂNG CHO TOÀN KHỐI */}
+            <ClassTargetSelector
+              grade={courseForm.grade}
+              value={courseForm.targetClasses || []}
+              onChange={(next) => setCourseForm({ ...courseForm, targetClasses: next })}
+              createdClasses={createdClasses}
+              label="Phạm vi Lớp học cho Khóa học này"
+              wholeGradeHelper="Mặc định đăng cho Toàn khối — hoặc chọn lớp cụ thể từ danh sách lớp đã tạo trong 'Lớp & Học viên' (12A1..12A10...)."
+            />
+
             {/* ẢNH BÌA KHÓA HỌC */}
             <div className="bg-white rounded-2xl border border-[#AFEEEE] p-4 flex flex-col md:flex-row gap-4 items-center">
               <img
@@ -1239,7 +1391,7 @@ export default function AdminCourses() {
                   <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                     <div>
                       <div className="text-[11px] font-bold text-[#008B8B]">
-                        {course.subject} • {course.grade}
+                        {course.subject} • {formatTargetScopeLabel(course.grade, course.targetClasses)}
                         {course.schoolName ? ` • 🏫 ${course.schoolName}` : ''}
                       </div>
                       <h4 className="font-bold text-sm text-[#255456] line-clamp-2 mt-1">
@@ -1297,6 +1449,7 @@ export default function AdminCourses() {
         <LessonViewerModal
           lesson={previewLesson}
           teacherName={previewLesson.teacher_name}
+          isPreview
           onClose={() => setPreviewLesson(null)}
         />
       )}

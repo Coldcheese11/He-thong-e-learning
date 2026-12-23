@@ -9,6 +9,7 @@ import {
   repairLegacyBrokenFractions,
   findClosingInlineDollar,
 } from '../utils/latexTexParser';
+import { sanitizeSafeHtml } from '../utils/urlSanitizer';
 
 const KATEX_MACROS = {
   '\\heva': '\\left\\{\\begin{aligned} #1 \\end{aligned}\\right.',
@@ -39,6 +40,9 @@ function renderKatexMath(mathStr, displayMode) {
   return katex.renderToString(mathStr, {
     throwOnError: false,
     strict: false,
+    trust: false,
+    maxExpand: 500,
+    maxSize: 20,
     displayMode,
     macros: KATEX_MACROS,
   });
@@ -239,9 +243,10 @@ class SafeLatex extends Component {
 
     const cleanText = normalizeLatexText(String(rawData));
 
-    // Nếu chứa HTML từ Word hoặc Bảng LaTeX đã chuyển đổi -> dịch KaTeX trực tiếp trong chuỗi HTML
+    // Nếu chứa HTML từ Word hoặc Bảng LaTeX đã chuyển đổi -> làm sạch XSS trước khi dịch KaTeX
     if (looksLikeHtml(cleanText)) {
-      const renderedHtml = renderInlineLatexToHtml(cleanText);
+      const safeCleanHtml = sanitizeSafeHtml(cleanText);
+      const renderedHtml = renderInlineLatexToHtml(safeCleanHtml);
       return (
         <span
           className="latex-container-safari inline-block max-w-full align-baseline [&>p]:inline [&_img]:max-h-64 [&_img]:rounded-lg [&_img]:my-2"

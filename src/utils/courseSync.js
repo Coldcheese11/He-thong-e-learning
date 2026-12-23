@@ -1,6 +1,16 @@
 import { supabase } from '../supabaseClient';
 import { getCourses, saveCourses } from '../data/platformStore';
 import { getCourseSchoolName, setCourseSchoolLocal } from './schoolMeta';
+import {
+  DEFAULT_LESSON_MINUTES,
+  getCourseTargetClasses,
+  getLessonRequiredMinutes,
+  getLessonTargetClasses,
+  normalizeTargetClassesList,
+  setCourseTargetClassesLocal,
+  setLessonRequiredMinutesLocal,
+  setLessonTargetClassesLocal,
+} from './courseClassTarget';
 
 const LOCAL_LESSONS_KEY = 'onl_learning_custom_lessons_v1';
 
@@ -37,6 +47,7 @@ export function mapDbCourseToUi(row) {
     title: row.title || 'Khóa học chưa đặt tên',
     subject: row.subject || 'Toán Học',
     grade: row.grade || 'Khối 12',
+    targetClasses: getCourseTargetClasses(row),
     schoolName: getCourseSchoolName(row),
     teacherId: row.teacher_id || 'gv-1',
     teacherName: row.teacher_name || 'Giáo viên Onl-Learning',
@@ -56,6 +67,7 @@ export function mapDbCourseToUi(row) {
 }
 
 export function mapDbLessonToUi(row) {
+  const requiredMinutes = getLessonRequiredMinutes(row);
   return {
     id: String(row.id),
     course_id: row.course_id ? String(row.course_id) : '',
@@ -64,7 +76,10 @@ export function mapDbLessonToUi(row) {
     title: row.title || 'Bài giảng chưa đặt tên',
     summary: row.summary || '',
     content: row.content || '',
-    duration: row.duration || '45 phút',
+    duration: row.duration || `${requiredMinutes} phút`,
+    required_minutes: requiredMinutes,
+    targetClasses: getLessonTargetClasses(row),
+    target_classes: getLessonTargetClasses(row),
     level: row.level || 'Cơ bản',
     video_url: row.video_url || '',
     image_urls: Array.isArray(row.image_urls) ? row.image_urls : [],
@@ -78,7 +93,11 @@ export function mapDbLessonToUi(row) {
 }
 
 export async function fetchAllCoursesMerged() {
-  const localCourses = getCourses();
+  const localCourses = getCourses().map((c) => ({
+    ...c,
+    schoolName: getCourseSchoolName(c),
+    targetClasses: getCourseTargetClasses(c),
+  }));
   try {
     const { data, error } = await supabase
       .from('courses')
@@ -99,7 +118,14 @@ export async function fetchAllCoursesMerged() {
 }
 
 export async function fetchCourseById(courseId) {
-  const localMatch = getCourses().find((c) => String(c.id) === String(courseId));
+  const rawLocal = getCourses().find((c) => String(c.id) === String(courseId));
+  const localMatch = rawLocal
+    ? {
+        ...rawLocal,
+        schoolName: getCourseSchoolName(rawLocal),
+        targetClasses: getCourseTargetClasses(rawLocal),
+      }
+    : null;
   try {
     const { data, error } = await supabase
       .from('courses')
@@ -195,6 +221,9 @@ export async function fetchLessonsForTeacher(teacherId, teacherName) {
 
 export async function upsertCourseRecord(payload, editingCourse = null) {
   const cleanSchool = String(payload.schoolName || payload.school_name || '').trim();
+  const cleanTargetClasses = normalizeTargetClassesList(
+    payload.targetClasses ?? payload.target_classes ?? []
+  );
   const baseDbPayload = {
     title: payload.title.trim(),
     subject: payload.subject || 'Toán Học',
@@ -209,49 +238,92 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
     lessons_count: Number(payload.lessonsCount || 0),
     description: payload.description || '',
   };
-  const dbPayloadWithSchool = { ...baseDbPayload, school_name: cleanSchool || null };
+  const dbPayloadWithExtras = {
+    ...baseDbPayload,
+    school_name: cleanSchool || null,
+    target_classes: cleanTargetClasses,
+  };
+  const dbPayloadWithSchoolOnly = {
+    ...baseDbPayload,
+    school_name: cleanSchool || null,
+  };
 
-  // Thử lưu lên Supabase trước (có fallback nếu cột school_name chưa được thêm bằng SQL)
+  // Thử lưu lên Supabase trước (có fallback tự động nếu các cột mới chưa được chạy SQL)
   try {
     if (editingCourse && editingCourse.source === 'supabase') {
       let { data, error } = await supabase
         .from('courses')
-        .update(dbPayloadWithSchool)
+        .update(dbPayloadWithExtras)
         .eq('id', editingCourse.id)
         .select()
         .single();
-      if (error && /school_name|column|schema/i.test(error.message || '')) {
-        const retry = await supabase
+      if (error && /target_classes|school_name|column|schema/i.test(error.message || '')) {
+        const retry1 = await supabase
           .from('courses')
-          .update(baseDbPayload)
+          .update(dbPayloadWithSchoolOnly)
           .eq('id', editingCourse.id)
           .select()
           .single();
-        data = retry.data;
-        error = retry.error;
+        data = retry1.data;
+        error = retry1.error;
+        if (error && /school_name|column|schema/i.test(error.message || '')) {
+          const retry2 = await supabase
+            .from('courses')
+            .update(baseDbPayload)
+            .eq('id', editingCourse.id)
+            .select()
+            .single();
+          data = retry2.data;
+          error = retry2.error;
+        }
       }
       if (!error && data) {
         setCourseSchoolLocal(data.id, cleanSchool);
-        return { course: mapDbCourseToUi({ ...data, school_name: data.school_name ?? cleanSchool }), savedToSupabase: true };
+        setCourseTargetClassesLocal(data.id, cleanTargetClasses);
+        return {
+          course: mapDbCourseToUi({
+            ...data,
+            school_name: data.school_name ?? cleanSchool,
+            target_classes: Array.isArray(data.target_classes) ? data.target_classes : cleanTargetClasses,
+          }),
+          savedToSupabase: true,
+        };
       }
     } else if (!editingCourse) {
       let { data, error } = await supabase
         .from('courses')
-        .insert([dbPayloadWithSchool])
+        .insert([dbPayloadWithExtras])
         .select()
         .single();
-      if (error && /school_name|column|schema/i.test(error.message || '')) {
-        const retry = await supabase
+      if (error && /target_classes|school_name|column|schema/i.test(error.message || '')) {
+        const retry1 = await supabase
           .from('courses')
-          .insert([baseDbPayload])
+          .insert([dbPayloadWithSchoolOnly])
           .select()
           .single();
-        data = retry.data;
-        error = retry.error;
+        data = retry1.data;
+        error = retry1.error;
+        if (error && /school_name|column|schema/i.test(error.message || '')) {
+          const retry2 = await supabase
+            .from('courses')
+            .insert([baseDbPayload])
+            .select()
+            .single();
+          data = retry2.data;
+          error = retry2.error;
+        }
       }
       if (!error && data) {
         setCourseSchoolLocal(data.id, cleanSchool);
-        return { course: mapDbCourseToUi({ ...data, school_name: data.school_name ?? cleanSchool }), savedToSupabase: true };
+        setCourseTargetClassesLocal(data.id, cleanTargetClasses);
+        return {
+          course: mapDbCourseToUi({
+            ...data,
+            school_name: data.school_name ?? cleanSchool,
+            target_classes: Array.isArray(data.target_classes) ? data.target_classes : cleanTargetClasses,
+          }),
+          savedToSupabase: true,
+        };
       }
     }
   } catch {
@@ -262,6 +334,7 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
   const current = getCourses();
   if (editingCourse) {
     setCourseSchoolLocal(editingCourse.id, cleanSchool);
+    setCourseTargetClassesLocal(editingCourse.id, cleanTargetClasses);
     const updated = current.map((c) =>
       String(c.id) === String(editingCourse.id)
         ? {
@@ -269,6 +342,7 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
             title: baseDbPayload.title,
             subject: baseDbPayload.subject,
             grade: baseDbPayload.grade,
+            targetClasses: cleanTargetClasses,
             schoolName: cleanSchool,
             teacherId: baseDbPayload.teacher_id,
             teacherName: baseDbPayload.teacher_name,
@@ -291,6 +365,7 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
     title: baseDbPayload.title,
     subject: baseDbPayload.subject,
     grade: baseDbPayload.grade,
+    targetClasses: cleanTargetClasses,
     schoolName: cleanSchool,
     teacherId: baseDbPayload.teacher_id,
     teacherName: baseDbPayload.teacher_name,
@@ -308,6 +383,7 @@ export async function upsertCourseRecord(payload, editingCourse = null) {
     source: 'local',
   };
   setCourseSchoolLocal(localNew.id, cleanSchool);
+  setCourseTargetClassesLocal(localNew.id, cleanTargetClasses);
   saveCourses([localNew, ...current]);
   return { course: localNew, savedToSupabase: false };
 }
@@ -324,14 +400,21 @@ export async function deleteCourseRecord(course) {
 }
 
 export async function upsertLessonRecord(payload, editingLesson = null) {
-  const dbPayload = {
+  const requiredMinutes = Math.max(
+    1,
+    Math.round(Number(payload.required_minutes ?? payload.requiredMinutes) || DEFAULT_LESSON_MINUTES)
+  );
+  const cleanTargetClasses = normalizeTargetClassesList(
+    payload.target_classes ?? payload.targetClasses ?? []
+  );
+  const baseDbPayload = {
     course_id: payload.course_id ? String(payload.course_id) : null,
     teacher_id: payload.teacher_id || localStorage.getItem('user_id') || 'gv-1',
     teacher_name: payload.teacher_name || localStorage.getItem('user_name') || 'Giáo viên Onl-Learning',
     title: payload.title.trim(),
     summary: payload.summary || '',
     content: payload.content || '',
-    duration: payload.duration || '45 phút',
+    duration: payload.duration || `${requiredMinutes} phút`,
     level: payload.level || 'Cơ bản',
     video_url: payload.video_url || '',
     image_urls: Array.isArray(payload.image_urls) ? payload.image_urls : [],
@@ -339,23 +422,69 @@ export async function upsertLessonRecord(payload, editingLesson = null) {
     attachments: Array.isArray(payload.attachments) ? payload.attachments : [],
     lesson_order: Number(payload.lesson_order || 1),
   };
+  const dbPayloadWithExtras = {
+    ...baseDbPayload,
+    required_minutes: requiredMinutes,
+    target_classes: cleanTargetClasses,
+  };
 
   try {
     if (editingLesson && editingLesson.source === 'supabase') {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('course_lessons')
-        .update(dbPayload)
+        .update(dbPayloadWithExtras)
         .eq('id', editingLesson.id)
         .select()
         .single();
-      if (!error && data) return { lesson: mapDbLessonToUi(data), savedToSupabase: true };
+      if (error && /target_classes|required_minutes|column|schema/i.test(error.message || '')) {
+        const retry = await supabase
+          .from('course_lessons')
+          .update(baseDbPayload)
+          .eq('id', editingLesson.id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (!error && data) {
+        setLessonTargetClassesLocal(data.id, cleanTargetClasses);
+        setLessonRequiredMinutesLocal(data.id, requiredMinutes);
+        return {
+          lesson: mapDbLessonToUi({
+            ...data,
+            required_minutes: data.required_minutes ?? requiredMinutes,
+            target_classes: Array.isArray(data.target_classes) ? data.target_classes : cleanTargetClasses,
+          }),
+          savedToSupabase: true,
+        };
+      }
     } else if (!editingLesson) {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('course_lessons')
-        .insert([dbPayload])
+        .insert([dbPayloadWithExtras])
         .select()
         .single();
-      if (!error && data) return { lesson: mapDbLessonToUi(data), savedToSupabase: true };
+      if (error && /target_classes|required_minutes|column|schema/i.test(error.message || '')) {
+        const retry = await supabase
+          .from('course_lessons')
+          .insert([baseDbPayload])
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (!error && data) {
+        setLessonTargetClassesLocal(data.id, cleanTargetClasses);
+        setLessonRequiredMinutesLocal(data.id, requiredMinutes);
+        return {
+          lesson: mapDbLessonToUi({
+            ...data,
+            required_minutes: data.required_minutes ?? requiredMinutes,
+            target_classes: Array.isArray(data.target_classes) ? data.target_classes : cleanTargetClasses,
+          }),
+          savedToSupabase: true,
+        };
+      }
     }
   } catch {
     // Fallback local
@@ -363,8 +492,12 @@ export async function upsertLessonRecord(payload, editingLesson = null) {
 
   const current = getLocalLessons();
   if (editingLesson) {
+    setLessonTargetClassesLocal(editingLesson.id, cleanTargetClasses);
+    setLessonRequiredMinutesLocal(editingLesson.id, requiredMinutes);
     const updated = current.map((l) =>
-      String(l.id) === String(editingLesson.id) ? { ...l, ...dbPayload, source: 'local' } : l
+      String(l.id) === String(editingLesson.id)
+        ? { ...l, ...dbPayloadWithExtras, targetClasses: cleanTargetClasses, source: 'local' }
+        : l
     );
     saveLocalLessons(updated);
     return { lesson: updated.find((l) => String(l.id) === String(editingLesson.id)), savedToSupabase: false };
@@ -372,11 +505,14 @@ export async function upsertLessonRecord(payload, editingLesson = null) {
 
   const localNew = {
     id: `lesson-local-${Date.now()}`,
-    ...dbPayload,
+    ...dbPayloadWithExtras,
+    targetClasses: cleanTargetClasses,
     views: 0,
     created_at: new Date().toISOString(),
     source: 'local',
   };
+  setLessonTargetClassesLocal(localNew.id, cleanTargetClasses);
+  setLessonRequiredMinutesLocal(localNew.id, requiredMinutes);
   saveLocalLessons([localNew, ...current]);
   return { lesson: localNew, savedToSupabase: false };
 }

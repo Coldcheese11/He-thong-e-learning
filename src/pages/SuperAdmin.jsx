@@ -5,6 +5,7 @@ import {
   Users, FileText, MessageSquare, GraduationCap, Lock, LogOut, X, CheckCircle, Palette, ShieldCheck, LogIn
 } from 'lucide-react';
 import SuperAdminThemePanel from '../components/SuperAdminThemePanel';
+import ClassTargetSelector from '../components/ClassTargetSelector';
 import { supabase } from '../supabaseClient';
 import {
   COURSE_CATEGORIES,
@@ -32,6 +33,10 @@ import {
   upsertCourseRecord,
   deleteCourseRecord,
 } from '../utils/courseSync';
+import {
+  fetchCreatedClassesList,
+  formatTargetScopeLabel,
+} from '../utils/courseClassTarget';
 import { formatVietnamDateTime } from '../utils/examGrading';
 
 const COVER_OPTIONS = [
@@ -95,11 +100,13 @@ export default function SuperAdmin() {
 
   // 2. Khóa học (platformStore)
   const [courses, setCourses] = useState(() => getCourses());
+  const [createdClasses, setCreatedClasses] = useState([]);
   const [editingCourseId, setEditingCourseId] = useState(null);
   const [courseForm, setCourseForm] = useState({
     title: '',
     subject: 'Toán Học',
     grade: 'Khối 12',
+    targetClasses: [],
     schoolName: '',
     teacherId: 'gv-1',
     cover: '/images/course-math.jpg',
@@ -192,6 +199,7 @@ export default function SuperAdmin() {
         }
         if (examData) setExams(examData);
         if (courseRes?.courses) setCourses(courseRes.courses);
+        fetchCreatedClassesList().then((clsList) => setCreatedClasses(clsList || []));
         fetchSecurityPolicy().then((p) => setSecurityPolicy(p));
 
         // Gộp bài viết & bình luận từ Supabase + cục bộ để SuperAdmin kiểm duyệt đầy đủ
@@ -372,6 +380,7 @@ export default function SuperAdmin() {
       title: '',
       subject: 'Toán Học',
       grade: 'Khối 12',
+      targetClasses: [],
       schoolName: '',
       teacherId: teachers[0]?.id || 'gv-1',
       cover: '/images/course-math.jpg',
@@ -389,6 +398,7 @@ export default function SuperAdmin() {
       title: c.title,
       subject: c.subject,
       grade: c.grade,
+      targetClasses: Array.isArray(c.targetClasses) ? c.targetClasses : [],
       schoolName: c.schoolName || '',
       teacherId: c.teacherId,
       cover: c.cover,
@@ -1028,6 +1038,15 @@ export default function SuperAdmin() {
                 className="w-full p-2.5 border border-[#5F9EA0]/40 rounded-xl text-sm"
               />
 
+              <ClassTargetSelector
+                compact
+                grade={courseForm.grade}
+                value={courseForm.targetClasses || []}
+                onChange={(next) => setCourseForm({ ...courseForm, targetClasses: next })}
+                createdClasses={createdClasses}
+                label="Phạm vi lớp áp dụng"
+              />
+
               <textarea
                 rows="3"
                 placeholder="Mô tả chi tiết khóa học..."
@@ -1059,7 +1078,8 @@ export default function SuperAdmin() {
                       <div className="truncate">
                         <p className="font-bold text-sm text-[#255456] truncate">{c.title}</p>
                         <p className="text-xs text-gray-500">
-                          {c.subject} • {c.grade}{c.schoolName ? ` • 🏫 ${c.schoolName}` : ''} • {c.teacherName} • ⭐ {c.rating} • {c.price}
+                          {c.subject} • {formatTargetScopeLabel(c.grade, c.targetClasses)}
+                          {c.schoolName ? ` • 🏫 ${c.schoolName}` : ''} • {c.teacherName} • ⭐ {c.rating} • {c.price}
                         </p>
                       </div>
                     </div>

@@ -1,29 +1,24 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import SafeLatex from './SafeLatex';
 import QuestionContentWithImage from '../components/QuestionContentWithImage';
+import QuizQuestionInput from '../components/quiz/QuizQuestionInput';
+import QuizPreStartCard from '../components/quiz/QuizPreStartCard';
+import { QuizQuestionNavSheet, QuizSubmitConfirmModal } from '../components/quiz/QuizModals';
 import {
   Clock,
   AlertTriangle,
   Calendar,
   Lock,
   Shuffle,
-  ArrowLeft,
-  User,
-  GraduationCap,
-  ShieldCheck,
-  CheckCircle2,
   LayoutGrid,
-  X,
   Send,
-  BookOpen,
-  School,
 } from 'lucide-react';
 import {
   formatVietnamDateTime,
   getExamWindowStatus,
   gradeExam,
+  isQuestionAnswered,
   normalizeExamQuestions,
 } from '../utils/examGrading';
 import {
@@ -77,126 +72,6 @@ function savePendingSubmissionBackup(attemptPayload) {
     // ignore storage quota errors
   }
 }
-
-function isQuestionAnswered(q, rawAnswer) {
-  if (rawAnswer === undefined || rawAnswer === null) return false;
-  const val = String(rawAnswer).trim();
-  if (!val) return false;
-  const type = q?.question_bank?.question_type;
-  if (type === 'true_false') {
-    return val.split(',').some((part) => part === 'T' || part === 'F');
-  }
-  return true;
-}
-
-const QuestionInput = ({ q, index, answers, handleSelect, isFullMode }) => {
-  const type = q?.question_bank?.question_type;
-  const data = q?.question_bank;
-
-  if (type === 'fill_blank') {
-    return (
-      <input
-        type="text"
-        value={answers[index + 1] || ''}
-        onChange={(e) => handleSelect(index + 1, e.target.value)}
-        placeholder="Nhập câu trả lời của bạn..."
-        className="w-full px-4 py-3 border-2 border-[#48D1CC] rounded-xl outline-none focus:border-[#008B8B] font-bold text-[#255456] text-base sm:text-lg bg-[#AFEEEE]/20 shadow-inner"
-      />
-    );
-  }
-
-  if (type === 'true_false') {
-    return (
-      <div className={`space-y-2.5 sm:space-y-3 w-full ${isFullMode ? 'max-w-full' : ''}`}>
-        {['A', 'B', 'C', 'D'].map((label, i) => (
-          <div
-            key={label}
-            className={`flex ${
-              isFullMode ? 'flex-col lg:flex-row lg:items-center' : 'items-center'
-            } justify-between bg-[#F4FAFA] p-3.5 sm:p-4 rounded-xl border border-[#AFEEEE]/80 gap-3`}
-          >
-            <div className="flex-1 min-w-0 text-sm sm:text-base text-[#255456] flex items-start gap-2.5 overflow-x-auto custom-scrollbar">
-              <span className="font-black text-[#008B8B] text-base shrink-0 leading-snug">{label.toLowerCase()})</span>
-              {isFullMode && (
-                <div className="flex-1 min-w-0 leading-relaxed">
-                  <SafeLatex>{data?.[`opt_${label.toLowerCase()}`]}</SafeLatex>
-                </div>
-              )}
-            </div>
-            <div className={`grid grid-cols-2 gap-2 shrink-0 ${isFullMode ? 'w-full lg:w-44' : 'w-36'}`}>
-              {['T', 'F'].map((val) => {
-                const selected = answers[index + 1]?.split(',')[i] === val;
-                return (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => {
-                      const currentArr = (answers[index + 1] || '?,?,?,?').split(',');
-                      currentArr[i] = val;
-                      handleSelect(index + 1, currentArr.join(','));
-                    }}
-                    className={`min-h-[42px] px-3 py-2 rounded-xl font-bold text-sm transition-all whitespace-nowrap ${
-                      selected
-                        ? 'bg-[#008B8B] text-white shadow-sm ring-2 ring-[#48D1CC]/50'
-                        : 'bg-white border-2 border-gray-200 text-gray-600 active:bg-[#AFEEEE]/30 hover:border-[#48D1CC]'
-                    }`}
-                  >
-                    {val === 'T' ? 'Đúng' : 'Sai'}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`grid gap-2.5 sm:gap-3 ${
-        isFullMode ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-4 sm:flex sm:space-x-2.5'
-      }`}
-    >
-      {['A', 'B', 'C', 'D'].map((opt) => {
-        const selected = answers[index + 1] === opt;
-        return (
-          <button
-            key={opt}
-            type="button"
-            onClick={() => handleSelect(index + 1, opt)}
-            className={`flex transition-all border-2 min-w-0 ${
-              isFullMode
-                ? 'items-start gap-3 p-3.5 sm:p-4 rounded-2xl text-left min-h-[54px]'
-                : 'items-center h-11 w-full sm:w-11 rounded-xl justify-center'
-            } ${
-              selected
-                ? 'border-[#008B8B] bg-[#008B8B] text-white shadow-md ring-2 ring-[#48D1CC]/45'
-                : 'border-gray-200 text-[#255456] bg-white active:bg-[#AFEEEE]/30 hover:bg-[#AFEEEE]/20 hover:border-[#48D1CC]'
-            }`}
-          >
-            <span
-              className={`${
-                isFullMode
-                  ? `shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-black text-sm ${
-                      selected ? 'bg-white text-[#008B8B]' : 'bg-[#AFEEEE]/50 text-[#255456]'
-                    }`
-                  : 'font-bold text-sm'
-              }`}
-            >
-              {opt}
-            </span>
-            {isFullMode && (
-              <div className="flex-1 min-w-0 overflow-x-auto custom-scrollbar font-medium text-sm sm:text-base leading-relaxed">
-                <SafeLatex>{data?.[`opt_${opt.toLowerCase()}`]}</SafeLatex>
-              </div>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-};
 
 export default function Quiz() {
   const { id } = useParams();
@@ -686,7 +561,6 @@ export default function Quiz() {
     (count, q, idx) => count + (isQuestionAnswered(q, answers[idx + 1]) ? 1 : 0),
     0
   );
-  const unansweredCount = Math.max(0, questions.length - answeredCount);
 
   const activeDisplayName = loggedInUserId
     ? loggedInUserName || 'Học sinh'
@@ -820,178 +694,26 @@ export default function Quiz() {
 
   // MÀN HÌNH THÔNG BÁO TRƯỚC KHI VÀO PHÒNG THI (TỐI ƯU SẮC NÉT CHO IPHONE iOS & ANDROID)
   if (!isStarted) {
-    const shuffleDesc =
-      exam.is_shuffle_questions && exam.is_shuffle_options
-        ? 'Đảo câu hỏi & Đảo đáp án'
-        : exam.is_shuffle_questions
-        ? 'Đảo thứ tự câu hỏi'
-        : 'Đảo đáp án ABCD & Đúng/Sai';
-
     return (
-      <div className="min-h-[100dvh] bg-[#F4FAFA] flex items-center justify-center px-3.5 py-6 sm:p-6 safe-area-top safe-area-bottom">
-        <div className="w-full max-w-lg rounded-3xl bg-white shadow-2xl border border-[#AFEEEE] overflow-hidden">
-          {/* Header gọn đẹp không tràn viền */}
-          <div className="bg-gradient-to-br from-[#255456] via-[#007575] to-[#008B8B] px-5 py-6 sm:px-7 sm:py-7 text-white text-center space-y-2">
-            <div className="inline-flex items-center gap-1.5 bg-white/15 border border-[#7FFFD4]/40 text-[#7FFFD4] px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider">
-              <ShieldCheck size={13} className="shrink-0" /> Phòng thi Onl-Learning
-            </div>
-            <h1 className="text-lg sm:text-2xl font-black leading-snug break-words px-1">
-              {exam.title}
-            </h1>
-            {exam.subjects?.name && (
-              <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#AFEEEE]">
-                <BookOpen size={13} className="shrink-0" /> Môn {exam.subjects.name}
-                {exam.grade ? ` • ${exam.grade}` : ''}
-              </p>
-            )}
-          </div>
-
-          <div className="p-5 sm:p-7 space-y-4">
-            {/* THÔNG TIN THÍ SINH (ĐÃ ĐĂNG NHẬP HOẶC KHÁCH NHẬP TÊN) */}
-            {loggedInUserId ? (
-              <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-[#F4FAFA] border border-[#AFEEEE]">
-                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#008B8B] to-[#20B2AA] text-white font-black text-base flex items-center justify-center shrink-0">
-                  {(loggedInUserName || 'H').charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#5F9EA0]">
-                    Thí sinh dự thi
-                  </p>
-                  <p className="font-black text-[#255456] text-sm sm:text-base truncate">
-                    {loggedInUserName || 'Học sinh'}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5">
-                    {detectedClassName && (
-                      <p className="text-xs font-bold text-[#008B8B] flex items-center gap-1">
-                        <GraduationCap size={13} className="shrink-0" /> Lớp {detectedClassName}
-                      </p>
-                    )}
-                    {loggedInUserSchool && (
-                      <p className="text-xs font-bold text-[#367588] flex items-center gap-1">
-                        <School size={13} className="shrink-0" /> {loggedInUserSchool}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="p-4 rounded-2xl bg-[#F4FAFA] border border-[#AFEEEE] space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-black uppercase tracking-wider text-[#007575] flex items-center gap-1.5">
-                    <User size={14} /> Thông tin thí sinh
-                  </span>
-                  <span className="text-[11px] font-semibold text-[#5F9EA0]">Hiện trên phiếu điểm</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    value={guestName}
-                    onChange={(e) => {
-                      setGuestName(e.target.value);
-                      if (guestError) setGuestError('');
-                    }}
-                    placeholder="Họ và tên của bạn *"
-                    className="sm:col-span-2 w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={guestClass}
-                    onChange={(e) => setGuestClass(e.target.value)}
-                    placeholder="Lớp (VD: 12A1)"
-                    className="w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none uppercase"
-                  />
-                  <input
-                    type="text"
-                    value={guestSchool}
-                    onChange={(e) => setGuestSchool(e.target.value)}
-                    placeholder="Trường (VD: THPT Chu Văn An)"
-                    className="w-full px-3.5 py-2.5 bg-white border border-[#5F9EA0]/45 rounded-xl text-base sm:text-sm font-semibold text-[#255456] focus:border-[#008B8B] outline-none"
-                  />
-                </div>
-                {guestError && (
-                  <p className="text-xs font-bold text-red-600">{guestError}</p>
-                )}
-              </div>
-            )}
-
-            {/* LƯỚI THÔNG SỐ ĐỀ THI (2 CỘT CÂN ĐỐI, KHÔNG BAO GIỜ VỠ CHỮ TRÊN IPHONE) */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="p-3.5 rounded-2xl bg-[#F4FAFA] border border-[#AFEEEE]/80 text-center">
-                <p className="text-[11px] font-bold uppercase text-[#5F9EA0]">Thời lượng</p>
-                <p className="text-lg sm:text-xl font-black text-[#255456] mt-0.5 whitespace-nowrap">
-                  {exam.duration || 45} phút
-                </p>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-[#F4FAFA] border border-[#AFEEEE]/80 text-center">
-                <p className="text-[11px] font-bold uppercase text-[#5F9EA0]">Số câu hỏi</p>
-                <p className="text-lg sm:text-xl font-black text-[#255456] mt-0.5 whitespace-nowrap">
-                  {questions.length} câu
-                </p>
-              </div>
-
-              {variantCode && (
-                <div className="col-span-2 p-3.5 rounded-2xl bg-[#E8F8F8] border border-[#48D1CC]/70 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-[#008B8B] text-white flex items-center justify-center shrink-0">
-                      <Shuffle size={15} />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-black text-[#255456]">Mã đề trộn ngẫu nhiên</p>
-                      <p className="text-[11px] font-semibold text-[#367588] truncate">{shuffleDesc}</p>
-                    </div>
-                  </div>
-                  <span className="font-mono font-black text-xs sm:text-sm bg-white text-[#007575] border border-[#48D1CC] px-2.5 py-1 rounded-xl shrink-0 whitespace-nowrap">
-                    MĐ-{variantCode}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* NỘI QUY PHÒNG THI (MỖI MỤC 1 HÀNG RÕ RÀNG, GÃY DÒNG TỰ NHIÊN) */}
-            <div className="rounded-2xl bg-[#FAFDFD] border border-[#AFEEEE] p-4 space-y-2.5 text-xs sm:text-sm text-[#255456]">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle size={16} className="text-amber-500 shrink-0 mt-0.5" />
-                <p className="leading-relaxed">
-                  <strong>Chống gian lận:</strong> Rời khỏi tab phòng thi quá <strong>3 lần</strong> hệ thống sẽ tự động thu bài.
-                </p>
-              </div>
-              <div className="flex items-start gap-2.5">
-                <Clock size={16} className="text-[#008B8B] shrink-0 mt-0.5" />
-                <p className="leading-relaxed">
-                  <strong>Thu bài & Lưu nháp tự động:</strong> Đáp án được lưu ngay trên máy chống rớt mạng; hết giờ hệ thống tự nộp.
-                </p>
-              </div>
-              {exam.end_time && (
-                <div className="flex items-start gap-2.5 text-red-600 font-semibold">
-                  <Calendar size={16} className="shrink-0 mt-0.5" />
-                  <p className="leading-relaxed">
-                    <strong>Hạn chót đóng đề:</strong>{' '}
-                    <span className="whitespace-nowrap">{formatVietnamDateTime(exam.end_time)}</span>
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* NÚT HÀNH ĐỘNG */}
-            <div className="space-y-2.5 pt-1">
-              <button
-                type="button"
-                onClick={handleStartExamClick}
-                className="w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-[#008B8B] to-[#006D5B] hover:from-[#007575] hover:to-[#255456] active:scale-[0.99] py-3.5 px-5 text-base sm:text-lg font-black text-white shadow-lg shadow-[#48D1CC]/30 transition-all"
-              >
-                BẮT ĐẦU LÀM BÀI NGAY
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/exams')}
-                className="w-full py-2.5 rounded-xl text-xs sm:text-sm font-bold text-[#367588] hover:text-[#008B8B] hover:bg-[#F4FAFA] inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <ArrowLeft size={15} /> Quay lại danh sách đề thi
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <QuizPreStartCard
+        exam={exam}
+        questionsCount={questions.length}
+        variantCode={variantCode}
+        loggedInUserId={loggedInUserId}
+        loggedInUserName={loggedInUserName}
+        loggedInUserSchool={loggedInUserSchool}
+        detectedClassName={detectedClassName}
+        guestName={guestName}
+        setGuestName={setGuestName}
+        guestClass={guestClass}
+        setGuestClass={setGuestClass}
+        guestSchool={guestSchool}
+        setGuestSchool={setGuestSchool}
+        guestError={guestError}
+        setGuestError={setGuestError}
+        onStartExam={handleStartExamClick}
+        onGoBack={() => navigate('/exams')}
+      />
     );
   }
 
@@ -1105,7 +827,7 @@ export default function Quiz() {
                     className="flex flex-col gap-2.5 p-3.5 mb-3 rounded-2xl border border-[#AFEEEE]/70 bg-[#F4FAFA]/70"
                   >
                     <span className="font-black text-[#007575] text-xs uppercase">Câu {index + 1}</span>
-                    <QuestionInput
+                    <QuizQuestionInput
                       q={q}
                       index={index}
                       answers={answers}
@@ -1160,7 +882,7 @@ export default function Quiz() {
                       />
                     </div>
                     <div className="pt-3.5 border-t border-gray-100">
-                      <QuestionInput
+                      <QuizQuestionInput
                         q={q}
                         index={index}
                         answers={answers}
@@ -1186,141 +908,26 @@ export default function Quiz() {
         )}
       </div>
 
-      {/* DRAWER PHIẾU CÂU HỎI NHANH (NHẢY TỚI BẤT KỲ CÂU NÀO TRÊN IPHONE / ANDROID / PC) */}
-      {showQuestionNav && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
-          onClick={() => setShowQuestionNav(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-[#AFEEEE] shadow-2xl overflow-hidden safe-area-bottom"
-          >
-            <div className="px-5 py-4 border-b border-[#AFEEEE]/60 flex items-center justify-between gap-2 bg-[#F4FAFA]">
-              <div>
-                <h3 className="font-black text-[#255456] text-base">Phiếu câu hỏi</h3>
-                <p className="text-xs text-[#367588] font-semibold">
-                  Đã làm {answeredCount}/{questions.length} câu • Bấm vào số để nhảy nhanh
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowQuestionNav(false)}
-                className="p-2 rounded-xl bg-white border border-[#AFEEEE] text-[#367588]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="p-5 max-h-[55dvh] overflow-y-auto custom-scrollbar">
-              <div className="grid grid-cols-5 sm:grid-cols-6 gap-2.5">
-                {questions.map((q, idx) => {
-                  const done = isQuestionAnswered(q, answers[idx + 1]);
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => scrollToQuestion(idx)}
-                      className={`h-11 rounded-xl font-black text-sm border-2 transition-all ${
-                        done
-                          ? 'bg-[#008B8B] text-white border-[#008B8B] shadow-xs'
-                          : 'bg-white text-[#255456] border-[#AFEEEE] hover:border-[#008B8B]'
-                      }`}
-                    >
-                      {idx + 1}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="px-5 py-3.5 border-t border-[#AFEEEE]/60 bg-[#FAFDFD] flex gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowQuestionNav(false)}
-                className="flex-1 py-2.5 rounded-xl border border-[#AFEEEE] bg-white text-[#255456] font-bold text-sm"
-              >
-                Đóng
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowQuestionNav(false);
-                  setShowSubmitModal(true);
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-[#006D5B] text-white font-black text-sm"
-              >
-                Nộp bài ngay
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <QuizQuestionNavSheet
+        open={showQuestionNav}
+        questions={questions}
+        answers={answers}
+        answeredCount={answeredCount}
+        onClose={() => setShowQuestionNav(false)}
+        onJumpToQuestion={scrollToQuestion}
+        onOpenSubmit={() => setShowSubmitModal(true)}
+      />
 
-      {/* MODAL XÁC NHẬN NỘP BÀI CHUẨN iOS / ANDROID (THAY CHO window.confirm XẤU) */}
-      {showSubmitModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowSubmitModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white rounded-3xl border border-[#AFEEEE] shadow-2xl p-6 text-center space-y-4"
-          >
-            <div className="w-14 h-14 rounded-2xl bg-[#AFEEEE]/50 text-[#008B8B] flex items-center justify-center mx-auto">
-              <CheckCircle2 size={30} />
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-lg font-black text-[#255456]">Xác nhận nộp bài thi?</h3>
-              <p className="text-xs font-semibold text-[#5F9EA0]">
-                Thí sinh: <strong className="text-[#255456]">{activeDisplayName}</strong>
-                {activeDisplayClass ? ` • Lớp ${activeDisplayClass}` : ''}
-                {activeDisplaySchool ? ` • ${activeDisplaySchool}` : ''}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 bg-[#F4FAFA] border border-[#AFEEEE] rounded-2xl p-3.5">
-              <div>
-                <p className="text-[11px] font-bold text-[#5F9EA0]">Đã trả lời</p>
-                <p className="text-xl font-black text-[#006D5B]">
-                  {answeredCount}/{questions.length}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] font-bold text-[#5F9EA0]">Chưa trả lời</p>
-                <p
-                  className={`text-xl font-black ${
-                    unansweredCount > 0 ? 'text-amber-600' : 'text-[#006D5B]'
-                  }`}
-                >
-                  {unansweredCount}
-                </p>
-              </div>
-            </div>
-
-            {unansweredCount > 0 && (
-              <p className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-                Bạn vẫn còn <strong>{unansweredCount} câu</strong> chưa làm. Bạn chắc chắn muốn nộp ngay chứ?
-              </p>
-            )}
-
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowSubmitModal(false)}
-                className="py-3 rounded-xl border border-[#AFEEEE] bg-[#F4FAFA] text-[#255456] font-bold text-sm"
-              >
-                Làm tiếp
-              </button>
-              <button
-                type="button"
-                onClick={() => submitExamInternal(false)}
-                className="py-3 rounded-xl bg-[#008B8B] hover:bg-[#006D5B] text-white font-black text-sm shadow-md"
-              >
-                Xác nhận nộp
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <QuizSubmitConfirmModal
+        open={showSubmitModal}
+        displayName={activeDisplayName}
+        displayClass={activeDisplayClass}
+        displaySchool={activeDisplaySchool}
+        answeredCount={answeredCount}
+        totalQuestions={questions.length}
+        onClose={() => setShowSubmitModal(false)}
+        onConfirm={() => submitExamInternal(false)}
+      />
     </div>
   );
 }

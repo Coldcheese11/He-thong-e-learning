@@ -63,8 +63,18 @@
 }
 
 /* =========================================================================
-   CHUẨN HIỂN THỊ MƯỢT CHO iOS (iPhone Safari) & ANDROID MOBILE
+   CHUẨN HIỂN THỊ & CHUYỂN ĐỘNG MƯỢT NHƯ IPHONE (iOS FLUID MOTION & SPRING)
    ========================================================================= */
+:root {
+  --ease-ios: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+html {
+  scroll-behavior: smooth;
+  overscroll-behavior-y: none;
+}
+
 html,
 body {
   max-width: 100%;
@@ -93,6 +103,118 @@ body {
 
 .safe-area-bottom {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* Chuyển cảnh trang mượt GPU 60/120fps kiểu iOS */
+@keyframes iosPageEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes iosModalPop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes iosSheetUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 36px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes iosBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes iosShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.ios-page-enter {
+  animation: iosPageEnter 300ms var(--ease-ios) both;
+  will-change: transform, opacity;
+}
+
+.ios-modal-pop {
+  animation: iosModalPop 280ms var(--ease-spring) both;
+  will-change: transform, opacity;
+}
+
+.ios-sheet-up {
+  animation: iosSheetUp 320ms var(--ease-ios) both;
+  will-change: transform, opacity;
+}
+
+.ios-backdrop-fade {
+  animation: iosBackdropFade 200ms ease-out both;
+}
+
+.ios-shimmer {
+  background: linear-gradient(90deg, #e8f6f6 25%, #f5fcfc 50%, #e8f6f6 75%);
+  background-size: 200% 100%;
+  animation: iosShimmer 1.35s ease-in-out infinite;
+}
+
+/* Cảm giác chạm nút nảy nhẹ đặc trưng trên iPhone / iPad */
+.ios-tap {
+  transition: transform 180ms var(--ease-ios), background-color 180ms ease, border-color 180ms ease, box-shadow 200ms ease;
+}
+.ios-tap:active:not(:disabled) {
+  transform: scale(0.968);
+}
+
+/* Phản hồi bấm mượt tự động cho toàn bộ nút bấm & liên kết nút */
+button:not(:disabled),
+a[class*="rounded-"] {
+  transition-timing-function: var(--ease-ios);
+}
+button:not(:disabled):active {
+  transform: scale(0.98);
+}
+
+/* Tôn trọng cài đặt "Giảm chuyển động" của người dùng trên iOS / macOS / Android */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .ios-page-enter,
+  .ios-modal-pop,
+  .ios-sheet-up,
+  .ios-backdrop-fade,
+  .ios-shimmer {
+    animation: none !important;
+  }
+  button:not(:disabled):active,
+  .ios-tap:active:not(:disabled) {
+    transform: none !important;
+  }
 }
 
 /* =========================================================================

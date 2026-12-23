@@ -28,6 +28,8 @@ import {
 import { supabase } from '../supabaseClient';
 import { formatVietnamDateTime } from '../utils/examGrading';
 import { createNotification, createNotificationsBulk } from '../utils/notifications';
+import { getStoredAuthUser } from '../utils/authSecurity';
+import { sanitizeExternalUrl, sanitizeMediaUrl } from '../utils/urlSanitizer';
 
 const TOPICS = [
   'Tất cả chủ đề',
@@ -64,17 +66,6 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function readAuthUser() {
-  const id = localStorage.getItem('user_id');
-  if (!id) return null;
-  return {
-    id,
-    name: localStorage.getItem('user_name') || 'Thành viên Onl-Learning',
-    email: localStorage.getItem('user_email') || '',
-    role: localStorage.getItem('user_role') || 'student',
-  };
-}
-
 function getRoleMeta(role) {
   if (role === 'super_admin') {
     return {
@@ -108,7 +99,7 @@ export default function Community() {
   const [searchTerm, setSearchTerm] = useState('');
 
   // Tự động đồng bộ đúng tài khoản đang đăng nhập (không cho sửa/chọn giả danh)
-  const [authUser, setAuthUser] = useState(() => readAuthUser());
+  const [authUser, setAuthUser] = useState(() => getStoredAuthUser());
   const [postTopic, setPostTopic] = useState('Hỏi đáp bài tập');
   const [postContent, setPostContent] = useState('');
   const [pendingFiles, setPendingFiles] = useState([]);
@@ -200,7 +191,7 @@ export default function Community() {
     loadFeed();
     const unsubStore = subscribePlatformStore(loadFeed);
     const onAuth = () => {
-      setAuthUser(readAuthUser());
+      setAuthUser(getStoredAuthUser());
     };
     window.addEventListener('onl-auth-updated', onAuth);
     window.addEventListener('storage', onAuth);
@@ -900,12 +891,14 @@ export default function Community() {
                           <button
                             key={img.id || i}
                             type="button"
-                            onClick={() => setLightboxImage(img.url)}
+                            onClick={() => setLightboxImage(sanitizeMediaUrl(img.url))}
                             className="rounded-2xl overflow-hidden border border-[#AFEEEE]/70 bg-[#F4FAFA] max-h-96 flex items-center justify-center"
                           >
                             <img
-                              src={img.url}
+                              src={sanitizeMediaUrl(img.url)}
                               alt={img.name}
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover hover:scale-[1.02] transition-transform"
                             />
                           </button>
@@ -919,10 +912,10 @@ export default function Community() {
                         {otherFiles.map((f, i) => (
                           <a
                             key={f.id || i}
-                            href={f.url}
+                            href={sanitizeExternalUrl(f.url)}
                             download={f.name}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F4FAFA] border border-[#AFEEEE] hover:border-[#008B8B] transition-colors"
                           >
                             <div className="flex items-center gap-3 overflow-hidden">

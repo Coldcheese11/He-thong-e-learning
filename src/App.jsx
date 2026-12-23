@@ -39,12 +39,21 @@ const SmartUpload = lazy(() => import('./pages/SmartUpload'));
 const AdminScoreBoard = lazy(() => import('./pages/AdminScoreBoard'));
 const AdminLibrary = lazy(() => import('./pages/AdminLibrary'));
 const AdminClasses = lazy(() => import('./pages/AdminClasses'));
+const AdminTools = lazy(() => import('./pages/AdminTools'));
 
 function RouteLoader() {
   return (
-    <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-8 text-[#008B8B]">
-      <div className="w-10 h-10 rounded-full border-4 border-[#AFEEEE] border-t-[#008B8B] animate-spin" />
-      <p className="text-sm font-bold">Đang tải trang...</p>
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-6 ios-page-enter">
+      <div className="h-36 sm:h-44 rounded-3xl ios-shimmer border border-[#AFEEEE]/60" />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="h-32 rounded-2xl ios-shimmer border border-[#AFEEEE]/50" />
+        <div className="h-32 rounded-2xl ios-shimmer border border-[#AFEEEE]/50" />
+        <div className="h-32 rounded-2xl ios-shimmer border border-[#AFEEEE]/50" />
+      </div>
+      <div className="flex items-center justify-center gap-2.5 pt-2 text-[#008B8B]">
+        <div className="w-5 h-5 rounded-full border-2 border-[#AFEEEE] border-t-[#008B8B] animate-spin" />
+        <span className="text-xs font-bold tracking-wide">Đang tải nội dung...</span>
+      </div>
     </div>
   );
 }
@@ -112,6 +121,7 @@ function App() {
             <Route path="scores" element={<AdminScoreBoard />} />
             <Route path="library" element={<AdminLibrary />} />
             <Route path="classes" element={<AdminClasses />} />
+            <Route path="tools" element={<AdminTools />} />
           </Route>
         </Routes>
       </Suspense>

@@ -3,6 +3,17 @@
 // Dùng chung giữa Quiz.jsx, Result.jsx và Lịch sử làm bài (PracticeExams.jsx)
 // =========================================================================
 
+export function isQuestionAnswered(q, rawAnswer) {
+  if (rawAnswer === undefined || rawAnswer === null) return false;
+  const val = String(rawAnswer).trim();
+  if (!val) return false;
+  const type = q?.question_bank?.question_type;
+  if (type === 'true_false') {
+    return val.split(',').some((part) => part === 'T' || part === 'F');
+  }
+  return true;
+}
+
 export function normalizeExamQuestions(exam, examQuestionsRows = []) {
   if (examQuestionsRows && examQuestionsRows.length > 0) {
     return examQuestionsRows;
