@@ -180,10 +180,14 @@ if (hasDist) {
     { name: 'Private Key PEM', re: /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/ },
   ];
   const leaked = [];
+  const brokenGlobalIife = [];
   for (const f of distJsFiles) {
     const content = fs.readFileSync(f, 'utf8');
     for (const pat of forbiddenPatterns) {
       if (pat.re.test(content)) leaked.push(`${path.basename(f)} (${pat.name})`);
+    }
+    if (/\}\)\s*\(Prism\)/.test(content)) {
+      brokenGlobalIife.push(path.basename(f));
     }
   }
   report(
@@ -191,6 +195,12 @@ if (hasDist) {
     leaked.length === 0,
     'Quét rò rỉ mật khẩu & Secret Key trong toàn bộ bundle dist/',
     leaked.length === 0 ? `${distJsFiles.length} file JS sạch 100%` : `Lộ: ${leaked.join(', ')}`
+  );
+  report(
+    'BUNDLE',
+    brokenGlobalIife.length === 0,
+    'Kiểm tra bundle không dính lỗi IIFE global Prism (chống lỗi trang SmartUpload)',
+    brokenGlobalIife.length === 0 ? 'Tất cả chunk an toàn 100%' : `Lỗi tại: ${brokenGlobalIife.join(', ')}`
   );
 
   // Kiểm tra dung lượng chunk chính khởi động Trang Chủ (đảm bảo không nặng gây lag mobile)

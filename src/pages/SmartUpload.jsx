@@ -55,16 +55,83 @@ import QuestionContentWithImage from '../components/QuestionContentWithImage';
 import * as mammoth from 'mammoth';
 import 'katex/dist/katex.min.css';
 import katex from 'katex';
-window.katex = katex;
+if (typeof window !== 'undefined') {
+  window.katex = katex;
+}
 import BlockEditor from '../components/BlockEditor';
-// --- BỘ IMPORT MỚI ĐÃ SỬA LỖI VITE ---
+// --- BỘ IMPORT AN TOÀN CHO VITE 8 / ROLLDOWN ---
 import CodeEditor from 'react-simple-code-editor';
 import Prism from 'prismjs';
-import 'prismjs/components/prism-latex'; 
-import 'prismjs/themes/prism.css'; 
+import 'prismjs/themes/prism.css';
+
+// Đăng ký trực tiếp grammar LaTeX vào instance Prism (tránh lỗi ReferenceError: Prism is not defined khi bundler tách chunk)
+if (Prism?.languages && !Prism.languages.latex) {
+  const funcPattern = /\\(?:[^a-z()[\]]|[a-z*]+)/i;
+  const insideEqu = {
+    'equation-command': {
+      pattern: funcPattern,
+      alias: 'regex',
+    },
+  };
+  Prism.languages.latex = {
+    comment: /%.*/,
+    cdata: {
+      pattern: /(\\begin\{((?:lstlisting|verbatim)\*?)\})[\s\S]*?(?=\\end\{\2\})/,
+      lookbehind: true,
+    },
+    equation: [
+      {
+        pattern:
+          /\$\$(?:\\[\s\S]|[^\\$])+\$\$|\$(?:\\[\s\S]|[^\\$])+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/,
+        inside: insideEqu,
+        alias: 'string',
+      },
+      {
+        pattern: /(\\begin\{((?:align|eqnarray|equation|gather|math|multline)\*?)\})[\s\S]*?(?=\\end\{\2\})/,
+        lookbehind: true,
+        inside: insideEqu,
+        alias: 'string',
+      },
+    ],
+    keyword: {
+      pattern:
+        /(\\(?:begin|cite|documentclass|end|label|ref|usepackage)(?:\[[^\]]+\])?\{)[^}]+(?=\})/,
+      lookbehind: true,
+    },
+    url: {
+      pattern: /(\\url\{)[^}]+(?=\})/,
+      lookbehind: true,
+    },
+    headline: {
+      pattern:
+        /(\\(?:chapter|frametitle|paragraph|part|section|subparagraph|subsection|subsubparagraph|subsubsection|subsubsubparagraph)\*?(?:\[[^\]]+\])?\{)[^}]+(?=\})/,
+      lookbehind: true,
+      alias: 'class-name',
+    },
+    function: {
+      pattern: funcPattern,
+      alias: 'selector',
+    },
+    punctuation: /[[\]{}&]/,
+  };
+  Prism.languages.tex = Prism.languages.latex;
+  Prism.languages.context = Prism.languages.latex;
+}
+
+const highlightLatexCode = (code) => {
+  const text = String(code || '');
+  if (Prism?.highlight && Prism?.languages?.latex) {
+    try {
+      return Prism.highlight(text, Prism.languages.latex, 'latex');
+    } catch {
+      // fallback an toàn bên dưới
+    }
+  }
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+};
 
 // 🔥 BÍ KÍP TRỊ LỖI OBJECT CỦA VITE:
-const Editor = CodeEditor.default || CodeEditor; 
+const Editor = CodeEditor?.default || CodeEditor;
 // ====================================
 
 const SmartUpload = () => {
@@ -2218,7 +2285,7 @@ const SmartUpload = () => {
                               setRawTexCode(norm);
                             }
                           }}
-                          highlight={(code) => Prism.highlight(code, Prism.languages.latex, 'latex')}
+                          highlight={highlightLatexCode}
                           padding={16}
                           style={{
                             fontFamily: 'Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace',

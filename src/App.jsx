@@ -14,32 +14,90 @@ import MainLayout from './layouts/MainLayout';
 import Home from './pages/Home';
 
 // Tách code (Code-Splitting) tất cả các trang con & trang Giáo viên / Phòng thi
-// Giúp học sinh không phải tải cả bộ thư viện nặng (BlockNote, Mantine, Mammoth, PDF Viewer, Prism...)
-const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
-const TeacherDetail = lazy(() => import('./pages/TeacherDetail'));
-const Courses = lazy(() => import('./pages/Courses'));
-const CourseDetail = lazy(() => import('./pages/CourseDetail'));
-const PracticeExams = lazy(() => import('./pages/PracticeExams'));
-const MyClasses = lazy(() => import('./pages/MyClasses'));
-const Community = lazy(() => import('./pages/Community'));
-const Profile = lazy(() => import('./pages/Profile'));
-const Auth = lazy(() => import('./pages/Auth'));
-const JoinClass = lazy(() => import('./pages/JoinClass'));
+// Kèm cơ chế tự thử tải lại + làm mới trang an toàn khi vừa có bản deploy mới (không bao giờ trả undefined cho React.lazy)
+const CHUNK_RELOAD_KEY = 'onl_chunk_reload_at';
 
-const Quiz = lazy(() => import('./pages/Quiz'));
-const Result = lazy(() => import('./pages/Result'));
-const Classroom = lazy(() => import('./pages/Classroom'));
+function isChunkLoadError(err) {
+  const msg = String(err?.message || err || '');
+  return (
+    /Failed to fetch dynamically imported module/i.test(msg) ||
+    /Importing a module script failed/i.test(msg) ||
+    /error loading dynamically imported module/i.test(msg) ||
+    /Unable to preload CSS/i.test(msg) ||
+    /Loading chunk [\w-]+ failed/i.test(msg) ||
+    /Failed to load module script/i.test(msg)
+  );
+}
 
-const SuperAdmin = lazy(() => import('./pages/SuperAdmin'));
+function lazyWithRetry(importer, label = 'trang') {
+  return lazy(async () => {
+    const tryImport = async () => {
+      const mod = await importer();
+      if (!mod || !mod.default) {
+        throw new Error(`Không tìm thấy thành phần mặc định khi tải ${label}.`);
+      }
+      return mod;
+    };
 
-const Admin = lazy(() => import('./pages/Admin'));
-const AdminCourses = lazy(() => import('./pages/AdminCourses'));
-const AdminExams = lazy(() => import('./pages/AdminExams'));
-const SmartUpload = lazy(() => import('./pages/SmartUpload'));
-const AdminScoreBoard = lazy(() => import('./pages/AdminScoreBoard'));
-const AdminLibrary = lazy(() => import('./pages/AdminLibrary'));
-const AdminClasses = lazy(() => import('./pages/AdminClasses'));
-const AdminTools = lazy(() => import('./pages/AdminTools'));
+    try {
+      return await tryImport();
+    } catch (firstErr) {
+      if (!isChunkLoadError(firstErr)) {
+        throw firstErr;
+      }
+
+      // Thử tải lại 1 lần sau 350ms phòng mạng chập chờn tức thời
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        return await tryImport();
+      } catch (secondErr) {
+        if (isChunkLoadError(secondErr) && typeof window !== 'undefined') {
+          try {
+            const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+            if (Date.now() - lastReload > 15000) {
+              sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+              const nextUrl = new URL(window.location.href);
+              nextUrl.searchParams.set('_v', String(Date.now()));
+              window.location.replace(nextUrl.toString());
+              // Giữ Suspense ở trạng thái loading trong lúc trình duyệt điều hướng tải bản mới
+              return await new Promise(() => {});
+            }
+          } catch {
+            window.location.reload();
+            return await new Promise(() => {});
+          }
+        }
+        throw secondErr;
+      }
+    }
+  });
+}
+
+const AdminLayout = lazyWithRetry(() => import('./layouts/AdminLayout'), 'Cổng Giáo Viên');
+const TeacherDetail = lazyWithRetry(() => import('./pages/TeacherDetail'), 'Hồ sơ Giáo viên');
+const Courses = lazyWithRetry(() => import('./pages/Courses'), 'Khóa học');
+const CourseDetail = lazyWithRetry(() => import('./pages/CourseDetail'), 'Chi tiết Khóa học');
+const PracticeExams = lazyWithRetry(() => import('./pages/PracticeExams'), 'Luyện đề');
+const MyClasses = lazyWithRetry(() => import('./pages/MyClasses'), 'Lớp học');
+const Community = lazyWithRetry(() => import('./pages/Community'), 'Cộng đồng');
+const Profile = lazyWithRetry(() => import('./pages/Profile'), 'Hồ sơ cá nhân');
+const Auth = lazyWithRetry(() => import('./pages/Auth'), 'Đăng nhập');
+const JoinClass = lazyWithRetry(() => import('./pages/JoinClass'), 'Tham gia lớp');
+
+const Quiz = lazyWithRetry(() => import('./pages/Quiz'), 'Phòng thi');
+const Result = lazyWithRetry(() => import('./pages/Result'), 'Kết quả thi');
+const Classroom = lazyWithRetry(() => import('./pages/Classroom'), 'Chi tiết Lớp học');
+
+const SuperAdmin = lazyWithRetry(() => import('./pages/SuperAdmin'), 'Quản trị hệ thống');
+
+const Admin = lazyWithRetry(() => import('./pages/Admin'), 'Dashboard Giáo viên');
+const AdminCourses = lazyWithRetry(() => import('./pages/AdminCourses'), 'Quản lý Khóa học');
+const AdminExams = lazyWithRetry(() => import('./pages/AdminExams'), 'Danh sách Đề thi');
+const SmartUpload = lazyWithRetry(() => import('./pages/SmartUpload'), 'Đăng đề thi thông minh');
+const AdminScoreBoard = lazyWithRetry(() => import('./pages/AdminScoreBoard'), 'Quản lý Điểm số');
+const AdminLibrary = lazyWithRetry(() => import('./pages/AdminLibrary'), 'Thư viện Câu hỏi');
+const AdminClasses = lazyWithRetry(() => import('./pages/AdminClasses'), 'Quản lý Lớp học');
+const AdminTools = lazyWithRetry(() => import('./pages/AdminTools'), 'Công cụ Giáo viên');
 
 function RouteLoader() {
   return (

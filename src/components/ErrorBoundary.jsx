@@ -19,10 +19,26 @@ export default class ErrorBoundary extends Component {
   }
 
   handleReload = () => {
-    window.location.reload();
+    try {
+      sessionStorage.removeItem('onl_chunk_reload_at');
+    } catch {
+      // ignore
+    }
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_r', String(Date.now()));
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
+    }
   };
 
   handleGoHome = () => {
+    try {
+      sessionStorage.removeItem('onl_chunk_reload_at');
+    } catch {
+      // ignore
+    }
     this.setState({ hasError: false, errorMessage: '' });
     window.location.href = '/';
   };
@@ -38,6 +54,10 @@ export default class ErrorBoundary extends Component {
             <h1 className="text-xl font-black text-[#255456]">Trang vừa gặp sự cố hiển thị</h1>
             <p className="text-xs text-gray-500 bg-[#F4FAFA] border border-[#AFEEEE] rounded-xl p-3 font-mono break-words">
               {this.state.errorMessage}
+            </p>
+            <p className="text-xs text-gray-500 leading-relaxed">
+              Nếu hệ thống vừa cập nhật phiên bản mới hoặc mạng chập chờn, hãy bấm{' '}
+              <strong className="text-[#008B8B]">Tải lại trang</strong> để đồng bộ bản mới nhất.
             </p>
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
               <button
