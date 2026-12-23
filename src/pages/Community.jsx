@@ -30,6 +30,7 @@ import { formatVietnamDateTime } from '../utils/examGrading';
 import { createNotification, createNotificationsBulk } from '../utils/notifications';
 import { getStoredAuthUser } from '../utils/authSecurity';
 import { sanitizeExternalUrl, sanitizeMediaUrl } from '../utils/urlSanitizer';
+import { isValidUuid } from '../utils/schoolMeta';
 
 const TOPICS = [
   'Tất cả chủ đề',
@@ -64,6 +65,54 @@ function formatFileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isImageAttachmentFile(file) {
+  if (!file) return false;
+  const type = String(file.type || '').toLowerCase();
+  const name = String(file.name || '').toLowerCase();
+  return (
+    type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(name)
+  );
+}
+
+/**
+ * Nén & chuyển ảnh iPhone/Android (kể cả ảnh 5MB+ hoặc HEIC trên Safari) sang JPEG gọn nhẹ
+ * để vừa tải lên Supabase Storage siêu nhanh vừa có thể lưu Base64 đồng bộ đa thiết bị khi Storage chưa mở quyền.
+ */
+async function compressImageFileToJpeg(file, { maxDimension = 1400, quality = 0.82 } = {}) {
+  const objUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Không thể giải mã ảnh trên trình duyệt này.'));
+      el.src = objUrl;
+    });
+
+    const origW = img.naturalWidth || 1200;
+    const origH = img.naturalHeight || 900;
+    const scale = Math.min(1, maxDimension / Math.max(origW, origH));
+    const targetW = Math.max(1, Math.round(origW * scale));
+    const targetH = Math.max(1, Math.round(origH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+    );
+    return { blob, dataUrl, width: targetW, height: targetH };
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
 }
 
 function getRoleMeta(role) {
@@ -110,6 +159,7 @@ export default function Community() {
   const [openComments, setOpenComments] = useState({});
   const [lightboxImage, setLightboxImage] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
+  const [syncWarning, setSyncWarning] = useState('');
 
   const imageInputRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -193,12 +243,36 @@ export default function Community() {
     const onAuth = () => {
       setAuthUser(getStoredAuthUser());
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        loadFeed();
+      }
+    };
     window.addEventListener('onl-auth-updated', onAuth);
     window.addEventListener('storage', onAuth);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // Đồng bộ Realtime: khi iPhone hoặc máy khác vừa đăng ảnh/bài -> tự hiện ngay không cần F5
+    const channel = supabase
+      .channel('community-live-feed')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_posts' },
+        () => loadFeed()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_comments' },
+        () => loadFeed()
+      )
+      .subscribe();
+
     return () => {
       unsubStore();
       window.removeEventListener('onl-auth-updated', onAuth);
       window.removeEventListener('storage', onAuth);
+      document.removeEventListener('visibilitychange', onVisibility);
+      supabase.removeChannel(channel);
     };
   }, []);
 
@@ -227,14 +301,18 @@ export default function Community() {
       return;
     }
 
-    const mapped = selected.map((file) => ({
-      file,
-      id: `pf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: file.name,
-      type: file.type || 'application/octet-stream',
-      size: formatFileSize(file.size),
-      previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
-    }));
+    const mapped = selected.map((file) => {
+      const isImg = isImageAttachmentFile(file);
+      return {
+        file,
+        id: `pf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name || `anh_${Date.now()}.jpg`,
+        type: isImg ? file.type || 'image/jpeg' : file.type || 'application/octet-stream',
+        isImage: isImg,
+        size: formatFileSize(file.size),
+        previewUrl: isImg ? URL.createObjectURL(file) : null,
+      };
+    });
 
     setPendingFiles((prev) => [...prev, ...mapped]);
     e.target.value = '';
@@ -245,10 +323,96 @@ export default function Community() {
   };
 
   const processAttachment = async (item) => {
+    const isImg = Boolean(item.isImage || isImageAttachmentFile(item.file));
+
+    if (isImg) {
+      let uploadBody = item.file;
+      let uploadExt = item.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'jpg';
+      let compressedDataUrl = '';
+      let finalSizeLabel = item.size;
+
+      // Luôn nén ảnh iPhone/camera về JPEG gọn nhẹ (max 1400px, ~150-300KB)
+      try {
+        const compressed = await compressImageFileToJpeg(item.file, {
+          maxDimension: 1400,
+          quality: 0.82,
+        });
+        if (compressed.blob) {
+          uploadBody = compressed.blob;
+          uploadExt = 'jpg';
+          finalSizeLabel = formatFileSize(compressed.blob.size);
+        }
+        compressedDataUrl = compressed.dataUrl || '';
+      } catch {
+        // Giữ nguyên file gốc nếu không nén được
+      }
+
+      // Bước 1: Thử tải lên Supabase Storage (ưu tiên tốt nhất)
+      try {
+        const path = `community/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${uploadExt}`;
+        const { error } = await supabase.storage
+          .from('class_documents')
+          .upload(path, uploadBody, {
+            upsert: true,
+            contentType: uploadExt === 'jpg' ? 'image/jpeg' : item.type || 'image/jpeg',
+          });
+        if (!error) {
+          const { data } = supabase.storage.from('class_documents').getPublicUrl(path);
+          return {
+            id: item.id,
+            name: item.name,
+            type: 'image/jpeg',
+            size: finalSizeLabel,
+            url: data.publicUrl,
+          };
+        }
+      } catch {
+        // Rơi xuống Bước 2: lưu ảnh nén Base64 vào DB để mọi thiết bị đều thấy
+      }
+
+      // Bước 2: Đảm bảo ảnh Base64 gọn nhẹ (< 400KB) để đồng bộ trực tiếp qua bảng community_posts (TUYỆT ĐỐI không lưu blob: URL chết!)
+      try {
+        if (!compressedDataUrl || compressedDataUrl.length > 550000) {
+          const small = await compressImageFileToJpeg(item.file, {
+            maxDimension: 960,
+            quality: 0.72,
+          });
+          compressedDataUrl = small.dataUrl || compressedDataUrl;
+          if (small.blob) finalSizeLabel = formatFileSize(small.blob.size);
+        }
+      } catch {
+        if (!compressedDataUrl && item.file.size <= 1.2 * 1024 * 1024) {
+          compressedDataUrl = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => resolve('');
+            reader.readAsDataURL(item.file);
+          });
+        }
+      }
+
+      if (compressedDataUrl) {
+        return {
+          id: item.id,
+          name: item.name,
+          type: 'image/jpeg',
+          size: finalSizeLabel,
+          url: compressedDataUrl,
+        };
+      }
+
+      throw new Error(
+        `Không thể xử lý ảnh "${item.name}" (định dạng hoặc dung lượng quá lớn). Hãy chọn ảnh JPG/PNG nhỏ hơn!`
+      );
+    }
+
+    // Tệp tài liệu (PDF, Word, Excel, ZIP...)
     try {
       const ext = item.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '') || 'bin';
       const path = `community/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const { error } = await supabase.storage.from('class_documents').upload(path, item.file);
+      const { error } = await supabase.storage
+        .from('class_documents')
+        .upload(path, item.file, { upsert: true });
       if (!error) {
         const { data } = supabase.storage.from('class_documents').getPublicUrl(path);
         return {
@@ -263,23 +427,21 @@ export default function Community() {
       // Fallback
     }
 
-    if (item.type.startsWith('image/') && item.file.size < 1.5 * 1024 * 1024) {
+    if (item.file.size <= 1.5 * 1024 * 1024) {
       const dataUrl = await new Promise((resolve) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => resolve(item.previewUrl || '#');
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => resolve('');
         reader.readAsDataURL(item.file);
       });
-      return { id: item.id, name: item.name, type: item.type, size: item.size, url: dataUrl };
+      if (dataUrl) {
+        return { id: item.id, name: item.name, type: item.type, size: item.size, url: dataUrl };
+      }
     }
 
-    return {
-      id: item.id,
-      name: item.name,
-      type: item.type,
-      size: item.size,
-      url: item.previewUrl || URL.createObjectURL(item.file),
-    };
+    throw new Error(
+      `Không thể tải tệp "${item.name}" lên máy chủ (cần bật quyền Storage bucket class_documents trên Supabase — xem mục 23 trong supabase_migration.sql).`
+    );
   };
 
   const handlePublishPost = async (e) => {
@@ -294,58 +456,76 @@ export default function Community() {
     }
 
     setIsPosting(true);
+    setSyncWarning('');
     try {
       const uploadedAttachments = await Promise.all(pendingFiles.map(processAttachment));
       const cleanAuthor = authUser.name.trim() || 'Thành viên Onl-Learning';
       const currentRole = authUser.role || 'student';
       const avatar = currentRole === 'teacher' ? '/images/teacher-1.jpg' : '';
 
-      // Thử đăng lên Supabase community_posts trước để nhiều thiết bị cùng thấy
-      if (supabaseSynced) {
-        const { data: inserted, error } = await supabase
+      // LUÔN thử gửi thẳng lên Supabase (không phụ thuộc cờ supabaseSynced ban đầu)
+      const insertRow = {
+        user_id: authUser.id ? String(authUser.id) : null,
+        author_name: cleanAuthor,
+        author_role: currentRole,
+        author_avatar: avatar,
+        topic: postTopic,
+        content: postContent.trim(),
+        attachments: uploadedAttachments,
+        likes: 0,
+        shares: 0,
+      };
+
+      let { data: inserted, error } = await supabase
+        .from('community_posts')
+        .insert([insertRow])
+        .select()
+        .single();
+
+      // Nếu DB cũ để cột user_id là UUID mà user_id hiện tại không phải UUID -> thử lại với null
+      if (error && !isValidUuid(authUser.id) && /uuid|22P02/i.test(`${error.code || ''} ${error.message || ''}`)) {
+        const retry = await supabase
           .from('community_posts')
-          .insert([
-            {
-              user_id: authUser.id,
-              author_name: cleanAuthor,
-              author_role: currentRole,
-              author_avatar: avatar,
-              topic: postTopic,
-              content: postContent.trim(),
-              attachments: uploadedAttachments,
-              likes: 0,
-              shares: 0,
-            },
-          ])
+          .insert([{ ...insertRow, user_id: null }])
           .select()
           .single();
-
-        if (!error && inserted) {
-          const newUiPost = {
-            id: String(inserted.id),
-            userId: inserted.user_id || null,
-            authorName: inserted.author_name,
-            authorRole: inserted.author_role,
-            authorAvatar: inserted.author_avatar || '',
-            topic: inserted.topic,
-            content: inserted.content,
-            createdAt: formatVietnamDateTime(inserted.created_at),
-            attachments: inserted.attachments || [],
-            likes: 0,
-            likedByMe: false,
-            shares: 0,
-            comments: [],
-            source: 'supabase',
-          };
-          setPosts((prev) => [newUiPost, ...prev]);
-          setPostContent('');
-          setPendingFiles([]);
-          showToast('🎉 Đã đăng bài viết lên Cộng đồng trực tuyến!');
-          return;
-        }
+        inserted = retry.data;
+        error = retry.error;
       }
 
-      // Fallback cục bộ nếu chưa chạy migration SQL
+      if (!error && inserted) {
+        setSupabaseSynced(true);
+        const newUiPost = {
+          id: String(inserted.id),
+          userId: inserted.user_id || null,
+          authorName: inserted.author_name,
+          authorRole: inserted.author_role,
+          authorAvatar: inserted.author_avatar || '',
+          topic: inserted.topic,
+          content: inserted.content,
+          createdAt: formatVietnamDateTime(inserted.created_at),
+          attachments: inserted.attachments || [],
+          likes: 0,
+          likedByMe: false,
+          shares: 0,
+          comments: [],
+          source: 'supabase',
+        };
+        setPosts((prev) => [newUiPost, ...prev.filter((p) => p.id !== newUiPost.id)]);
+        setPostContent('');
+        setPendingFiles([]);
+        showToast('☁️ Đã đăng bài & đồng bộ trực tuyến lên mọi thiết bị!');
+        return;
+      }
+
+      // Nếu gửi lên Supabase thất bại -> lưu tạm cục bộ VÀ báo rõ lý do cho người dùng biết
+      const errReason = error?.message || 'Không kết nối được bảng community_posts trên Supabase';
+      console.error('Lỗi đăng bài cộng đồng lên Supabase:', error);
+      setSupabaseSynced(false);
+      setSyncWarning(
+        `Bài viết vừa đăng hiện CHỈ LƯU TẠM trên thiết bị này nên máy khác chưa thấy được (Lỗi máy chủ: ${errReason}). Hãy chạy lại supabase_migration.sql trên Supabase SQL Editor!`
+      );
+
       const newPost = {
         id: `post-${Date.now()}`,
         userId: authUser.id,
@@ -368,7 +548,8 @@ export default function Community() {
       setPosts((prev) => [newPost, ...prev]);
       setPostContent('');
       setPendingFiles([]);
-      showToast('🎉 Đã đăng bài viết lên Cộng đồng!');
+    } catch (err) {
+      alert('❌ Không thể đăng bài: ' + (err?.message || 'Lỗi không xác định'));
     } finally {
       setIsPosting(false);
     }
@@ -655,6 +836,13 @@ export default function Community() {
             </button>
           </div>
 
+          {/* CẢNH BÁO NẾU CHƯA ĐỒNG BỘ ĐƯỢC LÊN SUPABASE */}
+          {syncWarning && (
+            <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl px-4 py-3 text-xs font-bold leading-relaxed">
+              ⚠️ {syncWarning}
+            </div>
+          )}
+
           {/* FORM ĐĂNG BÀI MỚI (DÙNG ĐÚNG TÀI KHOẢN ĐANG ĐĂNG NHẬP) */}
           {authUser ? (
             <form
@@ -826,8 +1014,14 @@ export default function Community() {
               </div>
             ) : (
               filteredPosts.map((post) => {
-                const images = (post.attachments || []).filter((a) => a.type?.startsWith('image/'));
-                const otherFiles = (post.attachments || []).filter((a) => !a.type?.startsWith('image/'));
+                const isAttImage = (a) =>
+                  Boolean(
+                    a?.type?.startsWith('image/') ||
+                      /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(String(a?.name || '')) ||
+                      String(a?.url || '').startsWith('data:image/')
+                  );
+                const images = (post.attachments || []).filter(isAttImage);
+                const otherFiles = (post.attachments || []).filter((a) => !isAttImage(a));
                 const commentsList = post.comments || [];
                 const showCmts = openComments[post.id] ?? true;
 
@@ -859,11 +1053,15 @@ export default function Community() {
                             >
                               {getRoleMeta(post.authorRole).label}
                             </span>
-                            {post.source === 'supabase' && (
+                            {post.source === 'supabase' ? (
                               <span className="text-[10px] font-bold text-[#008B8B] bg-[#7FFFD4]/25 px-2 py-0.5 rounded-full">
-                                Trực tiếp
+                                ☁️ Trực tuyến
                               </span>
-                            )}
+                            ) : String(post.id || '').startsWith('post-') ? (
+                              <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                                📱 Chỉ lưu trên máy này
+                              </span>
+                            ) : null}
                           </div>
                           <p className="text-xs text-gray-400">
                             {post.createdAt} •{' '}

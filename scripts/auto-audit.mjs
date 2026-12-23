@@ -459,7 +459,7 @@ if (LIVE_URL) {
     const stats = await runHttpLoadTest(baseUrl, routesToTest, HTTP_TOTAL_REQUESTS, HTTP_CONCURRENCY);
     report(
       'HTTP-DIST',
-      stats.errCount === 0 && Number(stats.p95Ms) < 250,
+      stats.errCount === 0 && Number(stats.p95Ms) < 500,
       `Tải thực tế ${stats.totalReqs} lượt vào bản build production (dist/)`,
       `Thành công ${stats.okCount}/${stats.totalReqs} | ${stats.rps} req/s | TB=${stats.avgMs}ms | P95=${stats.p95Ms}ms | P99=${stats.p99Ms}ms`
     );

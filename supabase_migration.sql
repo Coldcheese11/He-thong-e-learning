@@ -306,3 +306,64 @@ CREATE INDEX IF NOT EXISTS idx_course_reviews_course_created
   ON public.course_reviews (course_id, created_at DESC);
 
 ALTER TABLE public.course_reviews DISABLE ROW LEVEL SECURITY;
+
+
+-- ============================================================================
+-- 23. BẬT STORAGE BUCKET class_documents & REALTIME CHO CỘNG ĐỒNG ĐA THIẾT BỊ (iPHONE / WEB)
+-- ============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('class_documents', 'class_documents', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'onl_public_read_class_documents'
+  ) THEN
+    CREATE POLICY onl_public_read_class_documents
+      ON storage.objects FOR SELECT
+      USING (bucket_id = 'class_documents');
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'onl_public_insert_class_documents'
+  ) THEN
+    CREATE POLICY onl_public_insert_class_documents
+      ON storage.objects FOR INSERT
+      WITH CHECK (bucket_id = 'class_documents');
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'onl_public_update_class_documents'
+  ) THEN
+    CREATE POLICY onl_public_update_class_documents
+      ON storage.objects FOR UPDATE
+      USING (bucket_id = 'class_documents');
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'community_posts'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.community_posts;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'community_comments'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.community_comments;
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
+END $$;
