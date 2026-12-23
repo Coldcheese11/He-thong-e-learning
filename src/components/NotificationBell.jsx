@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Bell,
@@ -419,37 +420,41 @@ export default function NotificationBell({ align = 'right', showToastPopup = tru
         )}
       </div>
 
-      {/* TOAST NỔI GÓC DƯỚI PHẢI KHI CÓ THÔNG BÁO MỚI ĐẾN REALTIME */}
-      {showToastPopup && liveToast && (
-        <div
-          onClick={() => handleOpenItem(liveToast)}
-          className="fixed bottom-4 right-4 z-[95] w-80 max-w-[90vw] bg-white border-2 border-[#008B8B] rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 cursor-pointer hover:bg-[#F4FAFA] transition-all"
-        >
-          <div className="w-9 h-9 rounded-xl bg-[#008B8B] text-white flex items-center justify-center shrink-0">
-            <Bell size={17} />
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="text-[11px] font-black uppercase text-[#008B8B] tracking-wider">
-              Thông báo mới
-            </div>
-            <div className="text-xs font-bold text-[#255456] line-clamp-1 mt-0.5">
-              {liveToast.title}
-            </div>
-            <div className="text-xs text-gray-600 line-clamp-2 mt-0.5">{liveToast.message}</div>
-          </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setLiveToast(null);
-            }}
-            className="text-gray-400 hover:text-red-500 p-1 shrink-0"
-            aria-label="Đóng thông báo"
+      {/* TOAST NỔI GÓC DƯỚI PHẢI KHI CÓ THÔNG BÁO MỚI ĐẾN REALTIME (PORTAL ĐỂ KHÔNG BỊ BẪY BỞI BACKDROP-BLUR CỦA HEADER) */}
+      {showToastPopup &&
+        liveToast &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => handleOpenItem(liveToast)}
+            className="fixed bottom-4 right-4 z-[160] w-80 max-w-[90vw] bg-white border-2 border-[#008B8B] rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 cursor-pointer hover:bg-[#F4FAFA] transition-all"
           >
-            <X size={14} />
-          </button>
-        </div>
-      )}
+            <div className="w-9 h-9 rounded-xl bg-[#008B8B] text-white flex items-center justify-center shrink-0">
+              <Bell size={17} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-[11px] font-black uppercase text-[#008B8B] tracking-wider">
+                Thông báo mới
+              </div>
+              <div className="text-xs font-bold text-[#255456] line-clamp-1 mt-0.5">
+                {liveToast.title}
+              </div>
+              <div className="text-xs text-gray-600 line-clamp-2 mt-0.5">{liveToast.message}</div>
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLiveToast(null);
+              }}
+              className="text-gray-400 hover:text-red-500 p-1 shrink-0"
+              aria-label="Đóng thông báo"
+            >
+              <X size={14} />
+            </button>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

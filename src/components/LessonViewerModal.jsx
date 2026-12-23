@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   PlayCircle,
@@ -16,6 +17,7 @@ import {
   PauseCircle,
 } from 'lucide-react';
 import SafeLatex from '../pages/SafeLatex';
+import ImageLightboxModal from './ImageLightboxModal';
 import { sanitizeExternalUrl, sanitizeMediaUrl } from '../utils/urlSanitizer';
 import {
   fetchStudentClassNames,
@@ -87,9 +89,19 @@ export default function LessonViewerModal({
   onProgressUpdated = null,
   onClose,
 }) {
-  const [lightboxImg, setLightboxImg] = useState(null);
+  const [lightboxState, setLightboxState] = useState(null);
   const [previewDoc, setPreviewDoc] = useState(null);
   const [tabPaused, setTabPaused] = useState(false);
+
+  // Khóa cuộn nền khi đang mở hộp thoại xem bài giảng
+  useEffect(() => {
+    if (!lesson || typeof document === 'undefined') return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [lesson]);
 
   const requiredMinutes = getLessonRequiredMinutes(lesson);
   const requiredSeconds = requiredMinutes * 60;
@@ -358,13 +370,14 @@ export default function LessonViewerModal({
       ? [{ name: lesson.documentName, url: '#', size: 'Tài liệu mẫu', type: 'application/pdf' }]
       : [];
 
-  return (
+  const modalContent = (
     <div
-      className="ios-backdrop-fade fixed inset-0 bg-black/75 backdrop-blur-sm z-[120] flex items-center justify-center p-2.5 sm:p-4 md:p-6"
+      className="ios-backdrop-fade fixed inset-0 w-screen h-[100dvh] bg-black/75 backdrop-blur-sm z-[120] flex items-center justify-center p-2.5 sm:p-4 md:p-6"
+      style={{ height: '100dvh' }}
       onClick={handleCloseModal}
     >
       <div
-        className="ios-modal-pop bg-white rounded-3xl max-w-4xl w-full max-h-[94vh] overflow-hidden shadow-2xl border border-[#48D1CC] flex flex-col"
+        className="ios-modal-pop bg-white rounded-3xl max-w-4xl w-full max-h-[94dvh] overflow-hidden shadow-2xl border border-[#48D1CC] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* HEADER */}
@@ -547,7 +560,12 @@ export default function LessonViewerModal({
                   <button
                     key={idx}
                     type="button"
-                    onClick={() => setLightboxImg(imgUrl)}
+                    onClick={() =>
+                      setLightboxState({
+                        images: images.map((url, i) => ({ url, name: `Hình minh họa ${i + 1}` })),
+                        index: idx,
+                      })
+                    }
                     className="group relative rounded-xl overflow-hidden border border-[#AFEEEE] bg-[#F4FAFA] text-left"
                   >
                     <img
@@ -662,7 +680,18 @@ export default function LessonViewerModal({
                     </button>
                   </div>
                   {previewDoc.kind === 'image' ? (
-                    <img src={previewDoc.src} alt={previewDoc.name} className="w-full max-h-[500px] object-contain bg-gray-50" />
+                    <img
+                      src={previewDoc.src}
+                      alt={previewDoc.name}
+                      onClick={() =>
+                        setLightboxState({
+                          images: [{ url: previewDoc.src, name: previewDoc.name }],
+                          index: 0,
+                        })
+                      }
+                      className="w-full max-h-[500px] object-contain bg-gray-50 cursor-zoom-in"
+                      title="Bấm để phóng to toàn màn hình"
+                    />
                   ) : (
                     <iframe src={previewDoc.src} title={previewDoc.name} className="w-full h-[500px] border-0" />
                   )}
@@ -679,26 +708,17 @@ export default function LessonViewerModal({
         </div>
       </div>
 
-      {/* LIGHTBOX PHÓNG TO ẢNH */}
-      {lightboxImg && (
-        <div
-          className="fixed inset-0 bg-black/90 z-[140] flex items-center justify-center p-4"
-          onClick={() => setLightboxImg(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setLightboxImg(null)}
-            className="absolute top-5 right-5 bg-white/20 hover:bg-white/35 text-white p-2.5 rounded-full"
-          >
-            <X size={22} />
-          </button>
-          <img
-            src={lightboxImg}
-            alt="Phóng to"
-            className="max-w-full max-h-[90vh] rounded-2xl shadow-2xl object-contain"
-          />
-        </div>
+      {/* LIGHTBOX PHÓNG TO ẢNH — RENDER PORTAL ĐỘC LẬP, HIỆN NGAY CHÍNH GIỮA KHUNG NHÌN */}
+      {lightboxState && (
+        <ImageLightboxModal
+          images={lightboxState.images}
+          initialIndex={lightboxState.index}
+          alt="Hình minh họa bài giảng"
+          onClose={() => setLightboxState(null)}
+        />
       )}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : null;
 }

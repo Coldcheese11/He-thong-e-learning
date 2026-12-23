@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   UploadCloud,
   FileText,
@@ -2564,11 +2565,20 @@ const SmartUpload = () => {
       </div>
 
       {/* ========================================================= */}
-      {/* POPUP: CHIA ĐIỂM NHANH (GIỮ NGUYÊN) */}
+      {/* POPUP: CHIA ĐIỂM NHANH (PORTAL TRỰC TIẾP VÀO BODY) */}
       {/* ========================================================= */}
-      {isScoreModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden border border-[#AFEEEE]/60">
+      {isScoreModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setIsScoreModalOpen(false)}
+            className="fixed inset-0 w-screen h-[100dvh] z-[130] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+            style={{ height: '100dvh' }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden border border-[#AFEEEE]/60"
+            >
             <div className="bg-[#F4FAFA] border-b border-[#AFEEEE]/60 px-6 py-4 flex justify-between items-center">
               <h3 className="text-xl font-bold text-[#255456]">Chia điểm nhanh</h3>
               <button onClick={() => setIsScoreModalOpen(false)} className="text-gray-400 hover:text-red-500 font-bold text-2xl leading-none">&times;</button>
@@ -2609,13 +2619,16 @@ const SmartUpload = () => {
               <button onClick={handleApplyScores} className="px-6 py-2.5 bg-[#255456] hover:bg-[#007575] text-white rounded-lg font-bold shadow-md transition-colors">Chia</button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
       {/* ========================================================= */}
       {/* THÔNG BÁO GÓC DƯỚI PHẢI: TIẾN ĐỘ & THỐNG KÊ SAU KHI QUÉT  */}
       {/* ========================================================= */}
-      {(isScanningTikz || scanSummary) && (
-        <div className="fixed bottom-4 right-4 z-[60] w-80 sm:w-96 max-w-[92vw] bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border-2 border-[#008B8B]/70 overflow-hidden">
+      {(isScanningTikz || scanSummary) &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed bottom-4 right-4 z-[120] w-80 sm:w-96 max-w-[92vw] bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border-2 border-[#008B8B]/70 overflow-hidden">
           {isScanningTikz ? (
             <div className="p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -2778,8 +2791,9 @@ const SmartUpload = () => {
               </div>
             </>
           ) : null}
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -105,37 +105,37 @@ body {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
-/* Chuyển cảnh trang mượt GPU 60/120fps kiểu iOS */
+/* Chuyển cảnh trang mượt GPU 60/120fps kiểu iOS (kết thúc ở transform: none và KHÔNG giữ fill-mode forwards/will-change để tuyệt đối không bẫy position: fixed của Lightbox & Modal) */
 @keyframes iosPageEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.994);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
 @keyframes iosModalPop {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.95);
+    transform: translate3d(0, 12px, 0) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
 @keyframes iosSheetUp {
   from {
     opacity: 0;
-    transform: translate3d(0, 36px, 0);
+    transform: translate3d(0, 32px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -158,22 +158,19 @@ body {
 }
 
 .ios-page-enter {
-  animation: iosPageEnter 300ms var(--ease-ios) both;
-  will-change: transform, opacity;
+  animation: iosPageEnter 260ms var(--ease-ios);
 }
 
 .ios-modal-pop {
-  animation: iosModalPop 280ms var(--ease-spring) both;
-  will-change: transform, opacity;
+  animation: iosModalPop 240ms var(--ease-spring);
 }
 
 .ios-sheet-up {
-  animation: iosSheetUp 320ms var(--ease-ios) both;
-  will-change: transform, opacity;
+  animation: iosSheetUp 280ms var(--ease-ios);
 }
 
 .ios-backdrop-fade {
-  animation: iosBackdropFade 200ms ease-out both;
+  animation: iosBackdropFade 180ms ease-out;
 }
 
 .ios-shimmer {

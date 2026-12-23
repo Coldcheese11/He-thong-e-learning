@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import ImageLightboxModal from '../components/ImageLightboxModal';
 import { supabase } from '../supabaseClient';
 import {
   Send,
@@ -1978,11 +1980,14 @@ export default function Classroom() {
       {/* ================================================================= */}
       {/* MODAL BẢNG TỔNG ĐIỂM HỌC SINH THEO ĐỀ THI + XUẤT EXCEL (GIÁO VIÊN) */}
       {/* ================================================================= */}
-      {scoreModalAssign && (
-        <div
-          className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 md:p-6"
-          onClick={() => setScoreModalAssign(null)}
-        >
+      {scoreModalAssign &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 w-screen h-[100dvh] z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 md:p-6"
+            style={{ height: '100dvh' }}
+            onClick={() => setScoreModalAssign(null)}
+          >
           <div
             className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-hidden shadow-2xl border border-[#48D1CC] flex flex-col"
             onClick={(e) => e.stopPropagation()}
@@ -2114,45 +2119,63 @@ export default function Classroom() {
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* MODAL MÃ QR MỜI VÀO LỚP */}
       {showQrModal && classInfo && (
         <ClassQrModal classInfo={classInfo} onClose={() => setShowQrModal(false)} />
       )}
 
-      {/* MODAL XEM TRỰC TIẾP TÀI LIỆU */}
-      {previewFile && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="bg-white w-full max-w-5xl rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[90vh]">
-            <div className="flex justify-between items-center p-4 border-b border-[#AFEEEE]/60 bg-[#F4FAFA]">
-              <h3 className="font-bold text-[#255456] flex items-center gap-2">
-                <Eye className="text-[#008B8B]" /> Xem trước tài liệu
-              </h3>
-              <div className="flex items-center gap-3">
-                <a
-                  href={previewFile}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-sm font-bold text-[#008B8B] hover:underline"
-                >
-                  Tải xuống
-                </a>
-                <button
-                  onClick={() => setPreviewFile(null)}
-                  className="p-2 bg-gray-200 hover:bg-red-500 hover:text-white rounded-full"
-                >
-                  <X size={20} />
-                </button>
+      {/* MODAL XEM TRỰC TIẾP TÀI LIỆU / ẢNH */}
+      {previewFile &&
+        (/(?:data:image\/|\.(?:jpeg|jpg|gif|png|webp|svg)(?:\?.*)?$)/i.test(String(previewFile)) ? (
+          <ImageLightboxModal
+            src={previewFile}
+            alt="Ảnh tài liệu lớp học"
+            onClose={() => setPreviewFile(null)}
+          />
+        ) : typeof document !== 'undefined' ? (
+          createPortal(
+            <div
+              onClick={() => setPreviewFile(null)}
+              className="fixed inset-0 w-screen h-[100dvh] z-[130] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+              style={{ height: '100dvh' }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white w-full max-w-5xl rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[90dvh]"
+              >
+                <div className="flex justify-between items-center p-4 border-b border-[#AFEEEE]/60 bg-[#F4FAFA]">
+                  <h3 className="font-bold text-[#255456] flex items-center gap-2">
+                    <Eye className="text-[#008B8B]" /> Xem trước tài liệu
+                  </h3>
+                  <div className="flex items-center gap-3">
+                    <a
+                      href={previewFile}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-sm font-bold text-[#008B8B] hover:underline"
+                    >
+                      Tải xuống
+                    </a>
+                    <button
+                      onClick={() => setPreviewFile(null)}
+                      className="p-2 bg-gray-200 hover:bg-red-500 hover:text-white rounded-full"
+                    >
+                      <X size={20} />
+                    </button>
+                  </div>
+                </div>
+                <div className="p-4 bg-gray-100 flex-1 overflow-auto flex items-center justify-center">
+                  {renderFileViewer(previewFile)}
+                </div>
               </div>
-            </div>
-            <div className="p-4 bg-gray-100 flex-1 overflow-auto flex items-center justify-center">
-              {renderFileViewer(previewFile)}
-            </div>
-          </div>
-        </div>
-      )}
+            </div>,
+            document.body
+          )
+        ) : null)}
     </div>
   );
 }

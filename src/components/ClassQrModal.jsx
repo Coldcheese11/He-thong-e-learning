@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import {
   X,
@@ -338,11 +339,12 @@ export default function ClassQrModal({ classInfo, onClose }) {
     }
   };
 
-  if (!classInfo) return null;
+  if (!classInfo || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 w-screen h-[100dvh] z-[130] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 overflow-y-auto"
+      style={{ height: '100dvh' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
@@ -541,6 +543,7 @@ export default function ClassQrModal({ classInfo, onClose }) {
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

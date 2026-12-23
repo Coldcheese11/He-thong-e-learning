@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
+import ImageLightboxModal from '../components/ImageLightboxModal';
 import {
   Heart,
   MessageSquare,
@@ -157,7 +159,7 @@ export default function Community() {
   // Bình luận từng bài & Lightbox ảnh & Toast share
   const [commentInputs, setCommentInputs] = useState({});
   const [openComments, setOpenComments] = useState({});
-  const [lightboxImage, setLightboxImage] = useState(null);
+  const [lightboxState, setLightboxState] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [syncWarning, setSyncWarning] = useState('');
 
@@ -723,13 +725,16 @@ export default function Community() {
 
   return (
     <div className="max-w-[1380px] mx-auto px-4 lg:px-6 py-8">
-      {/* Toast thông báo */}
-      {toastMsg && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#255456] text-white px-5 py-3 rounded-2xl shadow-2xl border border-[#7FFFD4]/40 flex items-center gap-2 text-sm font-bold">
-          <CheckCircle size={18} className="text-[#7FFFD4]" />
-          {toastMsg}
-        </div>
-      )}
+      {/* Toast thông báo — gắn thẳng document.body để luôn nổi ở góc dưới khung nhìn */}
+      {toastMsg &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed bottom-6 right-6 z-[150] bg-[#255456] text-white px-5 py-3 rounded-2xl shadow-2xl border border-[#7FFFD4]/40 flex items-center gap-2 text-sm font-bold">
+            <CheckCircle size={18} className="text-[#7FFFD4]" />
+            {toastMsg}
+          </div>,
+          document.body
+        )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* CỘT TRÁI: CHỦ ĐỀ THẢO LUẬN & HỒ SƠ ĐĂNG BÀI */}
@@ -899,12 +904,22 @@ export default function Community() {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {pendingFiles
                       .filter((f) => f.previewUrl)
-                      .map((img) => (
+                      .map((img, idx, arr) => (
                         <div
                           key={img.id}
                           className="relative group rounded-xl overflow-hidden border border-[#AFEEEE] h-24 bg-white"
                         >
-                          <img src={img.previewUrl} alt={img.name} className="w-full h-full object-cover" />
+                          <img
+                            src={img.previewUrl}
+                            alt={img.name}
+                            onClick={() =>
+                              setLightboxState({
+                                images: arr.map((item) => ({ url: item.previewUrl, name: item.name })),
+                                index: idx,
+                              })
+                            }
+                            className="w-full h-full object-cover cursor-zoom-in"
+                          />
                           <button
                             type="button"
                             onClick={() => removePendingFile(img.id)}
@@ -1089,16 +1104,33 @@ export default function Community() {
                           <button
                             key={img.id || i}
                             type="button"
-                            onClick={() => setLightboxImage(sanitizeMediaUrl(img.url))}
-                            className="rounded-2xl overflow-hidden border border-[#AFEEEE]/70 bg-[#F4FAFA] max-h-96 flex items-center justify-center"
+                            onClick={() =>
+                              setLightboxState({
+                                images: images.map((item, idx) => ({
+                                  url: sanitizeMediaUrl(item.url),
+                                  name: item.name || `Ảnh ${idx + 1}`,
+                                })),
+                                index: i,
+                              })
+                            }
+                            className={`group relative rounded-2xl overflow-hidden border border-[#AFEEEE]/70 bg-[#F4FAFA] flex items-center justify-center cursor-zoom-in ${
+                              images.length === 1 ? 'max-h-[460px]' : 'aspect-[4/3]'
+                            }`}
                           >
                             <img
                               src={sanitizeMediaUrl(img.url)}
-                              alt={img.name}
+                              alt={img.name || `Ảnh ${i + 1}`}
                               loading="lazy"
                               decoding="async"
-                              className="w-full h-full object-cover hover:scale-[1.02] transition-transform"
+                              className={`w-full ${
+                                images.length === 1
+                                  ? 'max-h-[460px] object-contain bg-[#F4FAFA]'
+                                  : 'h-full object-cover'
+                              } group-hover:scale-[1.02] transition-transform duration-200`}
                             />
+                            <span className="pointer-events-none absolute bottom-2.5 right-2.5 bg-black/60 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity">
+                              Xem ảnh
+                            </span>
                           </button>
                         ))}
                       </div>
@@ -1271,24 +1303,14 @@ export default function Community() {
         </aside>
       </div>
 
-      {/* LIGHTBOX XEM ẢNH FULL */}
-      {lightboxImage && (
-        <div
-          onClick={() => setLightboxImage(null)}
-          className="fixed inset-0 z-[100] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <button
-            onClick={() => setLightboxImage(null)}
-            className="absolute top-5 right-5 p-2.5 rounded-full bg-white/15 hover:bg-red-500 text-white transition-colors"
-          >
-            <X size={22} />
-          </button>
-          <img
-            src={lightboxImage}
-            alt="Preview"
-            className="max-w-full max-h-[90vh] rounded-2xl object-contain shadow-2xl"
-          />
-        </div>
+      {/* LIGHTBOX XEM ẢNH FULL — PORTAL TRỰC TIẾP VÀO BODY, HIỆN NGAY CHÍNH GIỮA KHUNG NHÌN */}
+      {lightboxState && (
+        <ImageLightboxModal
+          images={lightboxState.images}
+          initialIndex={lightboxState.index}
+          alt="Ảnh cộng đồng"
+          onClose={() => setLightboxState(null)}
+        />
       )}
     </div>
   );
